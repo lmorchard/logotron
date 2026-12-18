@@ -78,7 +78,7 @@ def _parse_llm_json(text: str) -> dict[str, str]:
         brace_end = raw.rfind("}")
         if brace_start != -1 and brace_end > brace_start:
             raw = raw[brace_start : brace_end + 1]
-    data = json.loads(raw)
+    data = json.loads(raw, strict=False)
     if not isinstance(data, dict) or not data.get("code"):
         raise ValueError("JSON response missing required 'code' field")
     return {

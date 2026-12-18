@@ -66,8 +66,8 @@ class Config:
     llm_model: str = ""
     llm_timeout_sec: int = 60
     demo_enabled: bool = False
-    demo_interval_hours: float = 12.0
-    demo_min_idle_hours: float = 6.0
+    demo_interval_hours: float = 1.0
+    demo_min_idle_hours: float = 0.5
     demo_riff_probability: float = 0.4
     demo_visibility: str = "public"
     demo_tag_author: bool = False

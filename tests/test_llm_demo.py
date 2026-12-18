@@ -16,6 +16,13 @@ def test_parse_llm_json_handles_fences():
     assert parsed["code"] == "repeat 5 [ fd 100 rt 144 ]"
 
 
+def test_parse_llm_json_allows_raw_newlines_in_code():
+    raw = '{"title": "Box", "commentary": "Simple box", "code": "repeat 4 [\n  fd 50\n  rt 90\n]"}'
+    parsed = _parse_llm_json(raw)
+    assert parsed["title"] == "Box"
+    assert parsed["code"] == "repeat 4 [\n  fd 50\n  rt 90\n]"
+
+
 def test_llm_demo_retries_on_blank_and_syntax_error(tmp_path):
     cfg = Config(
         db_path=":memory:",
