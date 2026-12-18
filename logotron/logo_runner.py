@@ -1,65 +1,140 @@
-import os.path
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
-import docker
+from .config import Config
+
+RENDER_SCRIPT = Path(__file__).resolve().parent / "renderer" / "render.mjs"
+
+
+@dataclass
+class RenderResult:
+    ok: bool
+    video_path: Path | None = None
+    duration_seconds: float = 0.0
+    turtle_ops: int = 0
+    frames: int = 0
+    blank: bool = False
+    text_output: str = ""
+    error: str = ""
 
 
 class LogoRunner:
-    def __init__(
-        self,
-        id,
-        source,
-        logger,
-        config,
-        input_dir="input",
-        output_dir="output",
-        output_video_filename="output.mp4",
-        program_name="program.logo"
-    ):
-        self.id = id
-        self.logger = logger
+    def __init__(self, config: Config, logger: logging.Logger | None = None) -> None:
         self.config = config
-        self.base_path = os.path.abspath(os.path.join(self.config.data_base_dir, str(id)))
-        self.input_path = os.path.join(self.base_path, input_dir)
-        self.output_path = os.path.join(self.base_path, output_dir)
-        self.output_video_filename = os.path.join(self.output_path, output_video_filename)
-        self.source = source
-        self.program_name = program_name
-        self.docker = docker.from_env()
-        self.container = None
+        self.logger = logger or logging.getLogger("logotron.runner")
 
-    def run(self):
-        self.logger.debug(f"Preparing container files at {self.base_path}")
+    def render(
+        self,
+        source: str,
+        output_path: Path,
+        *,
+        work_dir: Path | None = None,
+    ) -> RenderResult:
+        output_path = Path(output_path).resolve()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        Path(self.base_path).mkdir(parents=True, exist_ok=True)
-        Path(self.input_path).mkdir(parents=True, exist_ok=True)
-        Path(self.output_path).mkdir(parents=True, exist_ok=True)
+        if not RENDER_SCRIPT.is_file():
+            return RenderResult(ok=False, error=f"Renderer script not found at {RENDER_SCRIPT}")
 
-        with open(os.path.join(self.input_path, self.program_name), 'w') as f:
-            f.write(self.source)
+        def _run_in_dir(tmpdir: Path) -> RenderResult:
+            program_path = tmpdir / "program.logo"
+            program_path.write_text(source, encoding="utf-8")
 
-        self.logger.debug(
-            f"Launching container from {self.config.logo_runner_image}")
+            cmd = [
+                self.config.node_bin,
+                str(RENDER_SCRIPT),
+                "--input",
+                str(program_path),
+                "--output",
+                str(output_path),
+                "--width",
+                str(self.config.canvas_width),
+                "--height",
+                str(self.config.canvas_height),
+                "--fps",
+                str(self.config.video_fps),
+                "--bg",
+                self.config.bg_color,
+                "--fg",
+                self.config.fg_color,
+                "--turtle-color",
+                self.config.turtle_color,
+                "--max-ops",
+                str(self.config.max_turtle_ops),
+                "--max-exec-calls",
+                str(self.config.max_exec_calls),
+                "--max-draw-frames",
+                str(self.config.max_draw_frames),
+                "--max-wait-seconds",
+                str(self.config.max_wait_seconds),
+                "--hold-seconds",
+                str(self.config.hold_seconds),
+                "--timeout-ms",
+                str(max(1000, (self.config.render_timeout_sec - 5) * 1000)),
+                "--ffmpeg",
+                self.config.ffmpeg_bin,
+                "--json",
+            ]
 
-        self.container = self.docker.containers.run(
-            name=f"logo-runner-{self.id}",
-            image=self.config.logo_runner_image,
-            mem_limit=self.config.logo_runner_mem_limit,
-            network_mode="none",
-            detach=True,
-            auto_remove=True,
-            volumes={
-                self.input_path: {'bind': '/input', 'mode': 'ro'},
-                self.output_path: {'bind': '/output', 'mode': 'rw'},
+            # Strip secrets (Mastodon & LLM keys) from renderer subprocess env.
+            safe_env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": str(tmpdir),
+                "TMPDIR": str(tmpdir),
+                "LANG": os.environ.get("LANG", "C.UTF-8"),
             }
-            # env
-        )
-        self.logger.debug(f"Launched container {self.container.id}")
 
-        container_logs = self.container.logs(
-            timestamps=True,
-            stream=True,
-            follow=True
-        )
-        for message in container_logs:
-            self.logger.info(f"log {message}")
+            self.logger.debug("Running jslogo renderer for %s", output_path)
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    env=safe_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.render_timeout_sec,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return RenderResult(
+                    ok=False,
+                    error=f"Rendering timed out after {self.config.render_timeout_sec}s",
+                )
+            except OSError as exc:
+                return RenderResult(ok=False, error=f"Failed to launch renderer: {exc}")
+
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                return RenderResult(ok=False, error=err_msg)
+
+            if not output_path.is_file() or output_path.stat().st_size == 0:
+                return RenderResult(ok=False, error="Renderer exited 0 but produced no video file")
+
+            try:
+                meta = json.loads(proc.stdout.strip().splitlines()[-1])
+            except (IndexError, ValueError, json.JSONDecodeError):
+                meta = {}
+
+            return RenderResult(
+                ok=True,
+                video_path=output_path,
+                duration_seconds=float(meta.get("duration_seconds", 0.0)),
+                turtle_ops=int(meta.get("turtle_ops", 0)),
+                frames=int(meta.get("frames", 0)),
+                blank=bool(meta.get("blank", False)),
+                text_output=str(meta.get("text_output", "")),
+            )
+
+        if work_dir is not None:
+            work_dir = Path(work_dir)
+            work_dir.mkdir(parents=True, exist_ok=True)
+            return _run_in_dir(work_dir)
+
+        with tempfile.TemporaryDirectory(prefix="logotron-") as td:
+            return _run_in_dir(Path(td))

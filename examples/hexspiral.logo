@@ -3,7 +3,7 @@ to hexspiral :size
    make "turns 0
    while [:n < :size] [
       make "n :n + 1
-      make "turns turns + 1
+      make "turns :turns + 1
       if :turns > 5 [
         make "turns 0
         setpencolor (random 1 15)

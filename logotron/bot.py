@@ -1,189 +1,477 @@
-import os.path
-import logging
-import re
-import sys
-import mastodon.streaming
-from collections import defaultdict
+from __future__ import annotations
 
-# TODO: add some concurrency to running programs?
-# from multiprocessing import Pool
+import logging
+import tempfile
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import mastodon.streaming
 
 from .client import Client
-from .logo_runner import LogoRunner
+from .config import Config
+from .llm_demo import DemoArtifact, LlmDemoGenerator
+from .logo_runner import LogoRunner, RenderResult
+from .parser import parse_toot
+from .storage import Storage
 
-from html.parser import HTMLParser
+
+def _format_success_reply(acct: str, title: str, *, include_mention: bool = True) -> str:
+    prefix = f"@{acct} " if include_mention and acct else ""
+    if title:
+        return f"{prefix}🐢 I ran your #logo program, ✨ {title} ✨! Here's what happened..."
+    return f"{prefix}🐢 I ran your #logo program! Here's what happened..."
+
+
+def _format_error_reply(acct: str, error: str, *, include_mention: bool = True) -> str:
+    prefix = f"@{acct} " if include_mention and acct else ""
+    snippet = " ".join(error.strip().split())
+    if len(snippet) > 320:
+        snippet = snippet[:317] + "..."
+    return f"{prefix}🐢 Hit a snag running your #logo program:\n\n{snippet}"
+
+
+def _format_demo_post(artifact: DemoArtifact, *, tag_author: bool = False) -> str:
+    lines: list[str] = []
+    if artifact.riff_of is not None:
+        author = artifact.riff_of.acct
+        author_ref = f"@{author}" if tag_author else author
+        orig_title = f' "{artifact.riff_of.title}"' if artifact.riff_of.title else ""
+        lines.append(
+            f"🐢 ✨ {artifact.title} ✨ — remixing a #logo sketch{orig_title} by {author_ref}"
+        )
+    else:
+        lines.append(f"🐢 ✨ {artifact.title} ✨ — an autonomous #logo sketch")
+
+    if artifact.commentary:
+        lines.append("")
+        lines.append(artifact.commentary)
+
+    # Include source in the post body if it fits comfortably in Mastodon's 500-char limit
+    header = "\n".join(lines)
+    candidate = f"{header}\n\n```logo\n{artifact.source}\n```"
+    if len(candidate) <= 490:
+        return candidate
+    return header
 
 
 class Bot:
-    def __init__(self, config):
+    def __init__(
+        self,
+        config: Config,
+        *,
+        storage: Storage | None = None,
+        runner: LogoRunner | None = None,
+        client: Any | None = None,
+        demo_generator: LlmDemoGenerator | None = None,
+        logger: logging.Logger | None = None,
+    ) -> None:
         self.config = config
-        self.logger = logging.getLogger("bot")
-        self.client = Client(
-            user_agent=config.user_agent,
-            api_base_url=config.api_base_url,
-            client_id=config.client_key,
-            client_secret=config.client_secret,
-            access_token=config.access_token,
-            debug_requests=config.debug_requests,
+        self.logger = logger or logging.getLogger("logotron.bot")
+        self.storage = storage if storage is not None else Storage(config.db_path)
+        self.runner = runner if runner is not None else LogoRunner(config, logger=self.logger)
+        self.demo_generator = (
+            demo_generator
+            if demo_generator is not None
+            else LlmDemoGenerator(config, self.runner, self.storage, logger=self.logger)
+        )
+        self._client = client
+        self._stop_event = threading.Event()
+
+    @property
+    def client(self) -> Any:
+        if self._client is None:
+            if not self.config.mastodon_configured:
+                raise RuntimeError(
+                    "Mastodon credentials missing (set LOGOTRON_API_BASE_URL and LOGOTRON_ACCESS_TOKEN)"
+                )
+            self._client = Client(
+                user_agent=self.config.user_agent,
+                api_base_url=self.config.api_base_url,
+                client_id=self.config.client_key or None,
+                client_secret=self.config.client_secret or None,
+                access_token=self.config.access_token,
+                debug_requests=self.config.debug_requests,
+            )
+        return self._client
+
+    def handle_notification(
+        self,
+        notification: dict[str, Any],
+        *,
+        dry_run: bool = False,
+        output_path: Path | None = None,
+        is_html: bool = True,
+    ) -> dict[str, Any]:
+        nid = str(notification.get("id", ""))
+        status = notification.get("status") or {}
+        status_id = str(status.get("id", ""))
+
+        if not dry_run and nid and self.storage.is_notification_processed(nid):
+            self.logger.debug("Skipping already-processed notification %s", nid)
+            return {"action": "skipped", "reason": "already_processed"}
+
+        if notification.get("type") != "mention":
+            return {"action": "ignored", "reason": "not_mention"}
+
+        account = notification.get("account") or {}
+        acct = str(account.get("acct") or "")
+        if account.get("bot"):
+            return {"action": "ignored", "reason": "sender_is_bot"}
+
+        if self.config.bot_acct and acct.lower() == self.config.bot_acct.lower():
+            return {"action": "ignored", "reason": "self_mention"}
+
+        visibility = str(status.get("visibility") or "public")
+        allowed_vis = {"public", "unlisted"} if self.config.allow_unlisted else {"public"}
+        if visibility not in allowed_vis:
+            return {"action": "ignored", "reason": f"visibility_{visibility}"}
+
+        parsed = parse_toot(
+            str(status.get("content") or ""),
+            spoiler_text=str(status.get("spoiler_text") or ""),
+            tags=status.get("tags"),
+            is_html=is_html,
+        )
+        if not parsed.has_trigger:
+            return {"action": "ignored", "reason": "no_logo_trigger"}
+
+        if not parsed.source:
+            reply_text = f"@{acct} 🐢 I saw #logo, but couldn't find any Logo code in your post!"
+            if not dry_run:
+                self.client.status_post(
+                    reply_text,
+                    in_reply_to_id=status_id,
+                    visibility=visibility,
+                )
+                if nid:
+                    self.storage.record_notification(nid, status_id, "empty_source")
+                    self._safe_dismiss(nid)
+            return {"action": "empty_source", "reply_text": reply_text}
+
+        self.logger.info(
+            "Running Logo submission id=%s acct=%s title=%r",
+            status_id,
+            acct,
+            parsed.title,
         )
 
-    def run_streaming(self):
-        self.logger.info("Listening to notifications stream...")
-        self.client.stream_user(
-            listener=BotStreamListener(bot=self, client=self.client))
-
-    def poll_notifications(self):
-        notifications = self.client.notifications(mentions_only=True)
-        for notification in notifications:
-            self.handle_notification(notification)
-
-    def handle_notification(self, notification):
-        try:
-            # Only handle mentions from notifications
-            type = notification["type"]
-            if type != "mention":
-                return
-
-            # Don't respond to accounts marked as bots
-            account = notification["account"]
-            bot = account["bot"]
-            if bot:
-                return
-
-            # Ignore mentions without a valid program title from content warning
-            status = notification["status"]
-            program_title = self.sanitize_program_title(status["spoiler_text"])
-            if program_title == "":
-                return
-
-            # Ignore non-public mentions
-            visibility = status["visibility"]
-            if visibility != "public":
-                return
-
-            # Parse the status HTML for cleanup and source extraction
-            content_html = status["content"]
-            parser = ProgramSourceHTMLParser(logger=self.logger)
-            parser.feed(content_html)
-            if not parser.found_logo_hashtag:
-                return
-
-            # Get ready to reply...
-            acct = account["acct"]
-            status_id = status["id"]
-
-            # Try to get the program source, give a warning if we come up empty
-            program_source = parser.get_text()
-            if program_source == "":
-                status_result = self.client.status_post(
-                    f"@{acct} 🐢 Sorry, I couldn't find a program in your toot! 😔",
-                    in_reply_to_id=status_id,
-                )
-                self.logger.debug(f"Posted status id={status_result['id']}")
-                return
-
-            self.logger.debug(
-                f"Handling notification id={id} acct={acct} title={program_title} program_source={program_source}")
-
-            # Finally, take a crack at running the program source
-            runner = LogoRunner(
-                id=status_id,
-                source=program_source,
-                config=self.config,
-                logger=self.logger
+        # Render video
+        if output_path is not None:
+            result = self.runner.render(parsed.source, output_path)
+            return self._finish_submission(
+                nid=nid,
+                status_id=status_id,
+                acct=acct,
+                visibility=visibility,
+                title=parsed.title,
+                source=parsed.source,
+                result=result,
+                dry_run=dry_run,
             )
-            runner.run()
 
-            # TODO: check whether the program run was actually successful and produced a video
+        with tempfile.TemporaryDirectory(prefix=f"logotron-job-{status_id or 'local'}-") as td:
+            video_path = Path(td) / "output.mp4"
+            result = self.runner.render(parsed.source, video_path, work_dir=Path(td))
+            return self._finish_submission(
+                nid=nid,
+                status_id=status_id,
+                acct=acct,
+                visibility=visibility,
+                title=parsed.title,
+                source=parsed.source,
+                result=result,
+                dry_run=dry_run,
+            )
 
-            # Upload the video that should have been produced from the run
-            self.logger.debug(
-                f"Posting media from {runner.output_video_filename} with {program_source}")
-            media_result = self.client.media_post(
-                runner.output_video_filename,
+    def _finish_submission(
+        self,
+        *,
+        nid: str,
+        status_id: str,
+        acct: str,
+        visibility: str,
+        title: str,
+        source: str,
+        result: RenderResult,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        if result.ok and result.video_path is not None:
+            reply_text = _format_success_reply(acct, title)
+            posted_id = ""
+            if not dry_run:
+                media = self.client.media_post(
+                    str(result.video_path),
+                    "video/mp4",
+                    synchronous=True,
+                    description=f"Turtle graphics animation generated from Logo code:\n{source[:1400]}",
+                    focus=(0, 0),
+                )
+                posted = self.client.status_post(
+                    reply_text,
+                    in_reply_to_id=status_id,
+                    media_ids=[media["id"]],
+                    visibility=visibility,
+                )
+                posted_id = str(posted.get("id", ""))
+                self.logger.info("Posted reply status id=%s", posted_id)
+                if nid:
+                    self.storage.record_notification(nid, status_id, "replied")
+                    self._safe_dismiss(nid)
+
+            if status_id:
+                self.storage.record_submission(
+                    status_id=status_id,
+                    acct=acct,
+                    title=title,
+                    source=source,
+                    succeeded=True,
+                    duration_sec=result.duration_seconds,
+                )
+
+            return {
+                "action": "replied",
+                "status_id": posted_id,
+                "reply_text": reply_text,
+                "title": title,
+                "source": source,
+                "video_path": str(result.video_path),
+                "duration_seconds": result.duration_seconds,
+                "turtle_ops": result.turtle_ops,
+                "blank": result.blank,
+            }
+
+        # Render failed
+        self.logger.warning("Logo run failed for status %s: %s", status_id, result.error)
+        reply_text = _format_error_reply(acct, result.error)
+        if not dry_run:
+            if self.config.reply_on_error:
+                self.client.status_post(
+                    reply_text,
+                    in_reply_to_id=status_id,
+                    visibility=visibility,
+                )
+            if nid:
+                self.storage.record_notification(nid, status_id, "error", result.error)
+                self._safe_dismiss(nid)
+
+        if status_id:
+            self.storage.record_submission(
+                status_id=status_id,
+                acct=acct,
+                title=title,
+                source=source,
+                succeeded=False,
+                error=result.error,
+            )
+
+        return {
+            "action": "error",
+            "error": result.error,
+            "reply_text": reply_text,
+            "title": title,
+            "source": source,
+        }
+
+    def _safe_dismiss(self, notification_id: str) -> None:
+        try:
+            self.client.notifications_dismiss(notification_id)
+        except Exception as exc:  # noqa: BLE001 - dismissal must not fail a completed reply
+            self.logger.warning("Could not dismiss notification %s: %s", notification_id, exc)
+
+    def poll_notifications(self, *, dry_run: bool = False) -> list[dict[str, Any]]:
+        self.logger.debug("Polling notifications...")
+        notifications = self.client.notifications(types=["mention"])
+        results: list[dict[str, Any]] = []
+        # Process oldest-first
+        for notification in reversed(list(notifications)):
+            try:
+                res = self.handle_notification(notification, dry_run=dry_run)
+                results.append(res)
+            except Exception:
+                self.logger.exception(
+                    "Unexpected failure handling notification id=%s",
+                    notification.get("id"),
+                )
+        return results
+
+    def generate_and_post_demo(
+        self,
+        *,
+        riff: bool | None = None,
+        post: bool = True,
+        output_path: Path | None = None,
+    ) -> dict[str, Any]:
+        if output_path is not None:
+            artifact = self.demo_generator.generate_and_render(output_path, riff=riff)
+            return self._publish_demo(artifact, post=post)
+
+        with tempfile.TemporaryDirectory(prefix="logotron-demo-") as td:
+            video_path = Path(td) / "demo.mp4"
+            artifact = self.demo_generator.generate_and_render(video_path, riff=riff)
+            return self._publish_demo(artifact, post=post)
+
+    def _publish_demo(self, artifact: DemoArtifact, *, post: bool) -> dict[str, Any]:
+        post_text = _format_demo_post(artifact, tag_author=self.config.demo_tag_author)
+        posted_id = ""
+        if post:
+            media = self.client.media_post(
+                str(artifact.render_result.video_path),
                 "video/mp4",
                 synchronous=True,
-                description=program_source,
+                description=f"Turtle graphics animation generated from Logo code:\n{artifact.source[:1400]}",
                 focus=(0, 0),
             )
-
-            # Post a reply with the video result, once it's been uploaded
-            status_result = self.client.status_post(
-                f"@{acct} 🐢 I ran your #logo program, ✨ {program_title} ✨! Here's what happened...",
-                in_reply_to_id=status_id,
-                media_ids=[media_result["id"]],
-                idempotency_key=None,
+            posted = self.client.status_post(
+                post_text,
+                media_ids=[media["id"]],
+                visibility=self.config.demo_visibility,
             )
-            self.logger.debug(f"Posted status id={status_result['id']}")
+            posted_id = str(posted.get("id", ""))
+            self.storage.record_bot_post(
+                kind="riff" if artifact.riff_of else "demo",
+                status_id=posted_id,
+                title=artifact.title,
+                source=artifact.source,
+                riff_of_submission_id=artifact.riff_of.id if artifact.riff_of else None,
+            )
+            self.logger.info("Posted autonomous demo id=%s title=%r", posted_id, artifact.title)
 
-            # Dismiss the notification so we don't handle it over again, next poll
-            self.logger.debug(f"Dismissing notification {notification['id']}")
-            self.client.notifications_dismiss(notification["id"])
+        return {
+            "posted": post,
+            "status_id": posted_id,
+            "title": artifact.title,
+            "commentary": artifact.commentary,
+            "post_text": post_text,
+            "source": artifact.source,
+            "riff_of_acct": artifact.riff_of.acct if artifact.riff_of else None,
+            "video_path": str(artifact.render_result.video_path),
+            "duration_seconds": artifact.render_result.duration_seconds,
+            "turtle_ops": artifact.render_result.turtle_ops,
+        }
 
-        except:
-            e = sys.exc_info()[0]
-            self.logger.error(f"Failed to handle notification: {e}")
-            # TODO: send an apology to the user?
+    def should_post_scheduled_demo(self, now: datetime | None = None) -> bool:
+        if not self.config.demo_enabled or not self.config.llm_configured:
+            return False
+        now = now or datetime.now(UTC)
 
-    def sanitize_program_title(self, raw_title):
-        """
-        Strip undesirable characters from the content warning used as
-        program title, since it's repeated in the bot's reply.
-        """
-        # TODO: think this through a bit more
-        return re.sub(r'[^\w\s,.!\u263a-\U0001f645]+', '', raw_title)
+        last_sub = self.storage.last_submission_at()
+        if last_sub is not None and (
+            now - last_sub < timedelta(hours=self.config.demo_min_idle_hours)
+        ):
+            return False
+
+        last_demo = self.storage.last_bot_post_at()
+        return not (
+            last_demo is not None
+            and now - last_demo < timedelta(hours=self.config.demo_interval_hours)
+        )
+
+    def maybe_post_scheduled_demo(self) -> dict[str, Any] | None:
+        if not self.should_post_scheduled_demo():
+            return None
+        try:
+            return self.generate_and_post_demo(post=True)
+        except Exception:
+            self.logger.exception("Scheduled LLM demo failed")
+            return None
+
+    def _demo_loop(self) -> None:
+        while not self._stop_event.wait(timeout=300):
+            self.maybe_post_scheduled_demo()
+
+    def _resolve_stream_mode(self) -> str:
+        mode = self.config.stream_mode.strip().lower()
+        if mode in {"websocket", "sse", "poll"}:
+            return mode
+        try:
+            instance = self.client.instance()
+            streaming_url = str((instance.get("urls") or {}).get("streaming_api") or "")
+            if streaming_url.startswith(("ws://", "wss://")):
+                return "websocket"
+        except Exception as exc:  # noqa: BLE001 - fall back to SSE/poll probe
+            self.logger.debug("Could not inspect instance streaming URL: %s", exc)
+        return "sse"
+
+    def _run_websocket_stream(self, listener: _BotStreamListener) -> None:
+        ws = self.client.stream_open_websocket(
+            listener=listener,
+            reconnect_async=True,
+            reconnect_async_wait_sec=10,
+        )
+        try:
+            self.client.stream_user(listener=listener, websocket_handle=ws)
+            self.logger.info("Connected to WebSocket user stream")
+            while not self._stop_event.wait(timeout=self.config.poll_interval_sec):
+                if not ws.is_alive():
+                    raise RuntimeError("WebSocket stream thread exited")
+                self.poll_notifications()
+                self.maybe_post_scheduled_demo()
+        finally:
+            ws.close()
+
+    def _run_polling_loop(self) -> None:
+        self.logger.info(
+            "Running in polling mode (every %ds)...", self.config.poll_interval_sec
+        )
+        while not self._stop_event.wait(timeout=self.config.poll_interval_sec):
+            self.poll_notifications()
+            self.maybe_post_scheduled_demo()
+
+    def run_streaming(self) -> None:
+        self._stop_event.clear()
+        if self.config.demo_enabled and self.config.llm_configured:
+            t = threading.Thread(target=self._demo_loop, name="logotron-demo", daemon=True)
+            t.start()
+
+        backoff = 5
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    self.poll_notifications()
+                    self.maybe_post_scheduled_demo()
+                    mode = self._resolve_stream_mode()
+                    backoff = 5
+                    listener = _BotStreamListener(bot=self)
+                    if mode == "poll":
+                        self._run_polling_loop()
+                    elif mode == "websocket":
+                        try:
+                            self._run_websocket_stream(listener)
+                        except NotImplementedError:
+                            self.logger.warning(
+                                "WebSocket dependency missing; falling back to polling"
+                            )
+                            self._run_polling_loop()
+                    else:
+                        self.logger.info("Listening to SSE user stream...")
+                        self.client.stream_user(
+                            listener=listener,
+                            reconnect_async=True,
+                            reconnect_async_wait_sec=10,
+                        )
+                except KeyboardInterrupt:
+                    raise
+                except Exception:
+                    self.logger.exception(
+                        "Stream loop error; polling & reconnecting in %ds", backoff
+                    )
+                    self._stop_event.wait(timeout=backoff)
+                    backoff = min(backoff * 2, 120)
+        finally:
+            self._stop_event.set()
 
 
-class BotStreamListener(mastodon.streaming.StreamListener):
-    def __init__(self, bot, client):
-        self.bot = bot
-        self.client = client
-        self.logger = logging.getLogger("bot")
-
-    def on_notification(self, notification):
-        self.bot.handle_notification(notification)
-
-
-class ProgramSourceHTMLParser(HTMLParser):
-    """
-    Quick & dirty parser to find and extract Logo program source expected
-    after a #logo hashtag in a toot formatted as HTML
-    """
-
-    def __init__(self, logger):
+class _BotStreamListener(mastodon.streaming.StreamListener):
+    def __init__(self, bot: Bot) -> None:
         super().__init__()
-        self.logger = logger
-        self.in_hashtag = 0
-        self.captured_hashtag = ""
-        self.capture_text = False
-        self.found_logo_hashtag = False
-        self.text = ""
+        self.bot = bot
 
-    def get_text(self):
-        return self.text.strip()
-
-    def handle_starttag(self, tag, attrs):
-        attrs_dict = defaultdict(lambda: None, attrs)
-        if attrs_dict["class"] == "mention hashtag":
-            self.in_hashtag = 1
-            self.captured_hashtag = ""
-        elif self.in_hashtag > 0:
-            self.in_hashtag += 1
-        elif tag == "br":
-            if self.capture_text:
-                self.text += "\n"
-
-    def handle_data(self, data):
-        if self.in_hashtag:
-            self.captured_hashtag += data
-        elif self.capture_text:
-            self.text += data
-
-    def handle_endtag(self, tag):
-        if self.in_hashtag > 0:
-            self.in_hashtag -= 1
-            if self.in_hashtag == 0 and self.captured_hashtag == "#logo":
-                self.capture_text = True
-                self.found_logo_hashtag = True
-        elif tag == "p" and self.capture_text:
-            self.text += "\n\n"
+    def on_notification(self, notification: dict[str, Any]) -> None:
+        try:
+            self.bot.handle_notification(notification)
+        except Exception:
+            self.bot.logger.exception(
+                "Error in stream on_notification id=%s", notification.get("id")
+            )

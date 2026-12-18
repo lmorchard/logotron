@@ -1,0 +1,24 @@
+services:
+  logotron:
+    build: .
+    container_name: logotron
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOME: /tmp
+      LOGOTRON_DATA_BASE_DIR: /app/data
+    volumes:
+      - logotron-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+
+volumes:
+  logotron-data:

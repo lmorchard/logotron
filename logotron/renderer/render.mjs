@@ -1,0 +1,455 @@
+#!/usr/bin/env node
+/**
+ * Headless jslogo -> @napi-rs/canvas -> ffmpeg MP4 renderer for logotron.
+ *
+ * Runs a Logo program in two deterministic passes with a shared PRNG seed:
+ *   Pass 1 (dry-run): validates syntax/runtime, counts turtle ops & wait frames.
+ *   Pass 2 (render):  replays with adaptive frame pacing and pipes raw RGBA frames to ffmpeg.
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { createCanvas } from '@napi-rs/canvas';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const JSLOGO_DIR = path.join(__dirname, 'vendor', 'jslogo');
+
+function parseArgs(argv) {
+  const args = {
+    input: null,
+    output: null,
+    width: 800,
+    height: 600,
+    fps: 30,
+    bg: '#161822',
+    fg: '#f8f8f2',
+    turtleColor: '#4ade80',
+    maxOps: 25000,
+    maxExecCalls: 250000,
+    maxDrawFrames: 240,
+    maxWaitSeconds: 3.0,
+    holdSeconds: 1.5,
+    timeoutMs: 15000,
+    ffmpeg: 'ffmpeg',
+    json: false,
+  };
+
+  for (let i = 2; i < argv.length; i++) {
+    const k = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${k}`);
+      return argv[++i];
+    };
+    switch (k) {
+      case '--input': args.input = next(); break;
+      case '--output': args.output = next(); break;
+      case '--width': args.width = Number(next()); break;
+      case '--height': args.height = Number(next()); break;
+      case '--fps': args.fps = Number(next()); break;
+      case '--bg': args.bg = next(); break;
+      case '--fg': args.fg = next(); break;
+      case '--turtle-color': args.turtleColor = next(); break;
+      case '--max-ops': args.maxOps = Number(next()); break;
+      case '--max-exec-calls': args.maxExecCalls = Number(next()); break;
+      case '--max-draw-frames': args.maxDrawFrames = Number(next()); break;
+      case '--max-wait-seconds': args.maxWaitSeconds = Number(next()); break;
+      case '--hold-seconds': args.holdSeconds = Number(next()); break;
+      case '--timeout-ms': args.timeoutMs = Number(next()); break;
+      case '--ffmpeg': args.ffmpeg = next(); break;
+      case '--json': args.json = true; break;
+      default:
+        throw new Error(`Unknown argument: ${k}`);
+    }
+  }
+
+  if (!args.input) throw new Error('--input is required');
+  if (!args.output) throw new Error('--output is required');
+  return args;
+}
+
+const JSLOGO_SOURCES = {
+  floodfill: fs.readFileSync(path.join(JSLOGO_DIR, 'floodfill.js'), 'utf8'),
+  turtle: fs.readFileSync(path.join(JSLOGO_DIR, 'turtle.js'), 'utf8'),
+  logo: fs.readFileSync(path.join(JSLOGO_DIR, 'logo.js'), 'utf8'),
+};
+
+function createLogoSession(opts, seed) {
+  const drawingCanvas = createCanvas(opts.width, opts.height);
+  const drawingCtx = drawingCanvas.getContext('2d');
+  const turtleCanvas = createCanvas(opts.width, opts.height);
+  const turtleCtx = turtleCanvas.getContext('2d');
+  const frameCanvas = createCanvas(opts.width, opts.height);
+  const frameCtx = frameCanvas.getContext('2d');
+
+  // Attach floodFill to @napi-rs/canvas context prototype inside an isolated VM context
+  const ctxProto = Object.getPrototypeOf(drawingCtx);
+  let pendingTick = null;
+
+  const sandbox = {
+    CanvasRenderingContext2D: { prototype: ctxProto },
+    requestAnimationFrame: (cb) => {
+      pendingTick = cb;
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Map,
+    Set,
+    RegExp,
+    JSON,
+    Error,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    isFinite,
+    isNaN,
+    parseFloat,
+    parseInt,
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+
+  vm.runInContext(JSLOGO_SOURCES.floodfill, sandbox, { filename: 'floodfill.js' });
+  vm.runInContext(JSLOGO_SOURCES.turtle, sandbox, { filename: 'turtle.js' });
+  vm.runInContext(JSLOGO_SOURCES.logo, sandbox, { filename: 'logo.js' });
+
+  const turtle = new sandbox.CanvasTurtle(
+    drawingCtx,
+    turtleCtx,
+    opts.width,
+    opts.height,
+    null
+  );
+  turtle.bgcolor = opts.bg;
+  turtle.color = opts.fg;
+  turtleCtx.strokeStyle = opts.turtleColor;
+
+  const textOutput = [];
+  const stream = {
+    read: async () => '',
+    write: async (...parts) => {
+      if (textOutput.length < 200) {
+        textOutput.push(parts.map(String).join(''));
+      }
+    },
+    clear: async () => { textOutput.length = 0; },
+    readback: async () => textOutput.join(''),
+    textsize: 14,
+    font: 'monospace',
+    color: opts.fg,
+  };
+
+  const logo = new sandbox.LogoInterpreter(turtle, stream);
+  logo.prng.seed(seed);
+
+  // Register harmless no-ops for UCBLogo screen-mode commands
+  const noop = () => {};
+  noop.minimum = 0;
+  noop.default = 0;
+  noop.maximum = 0;
+  noop.primitive = true;
+  for (const cmd of ['fullscreen', 'fs', 'splitscreen', 'ss', 'textscreen', 'ts', 'refresh', 'norefresh']) {
+    logo.routines.set(cmd, noop);
+  }
+
+  return {
+    logo,
+    turtle,
+    drawingCanvas,
+    turtleCanvas,
+    frameCanvas,
+    frameCtx,
+    textOutput,
+    flushTurtleOverlay() {
+      if (pendingTick) {
+        const fn = pendingTick;
+        pendingTick = null;
+        fn();
+      }
+    },
+  };
+}
+
+function compositeFrame(session, opts, { showTurtle = true } = {}) {
+  const { frameCtx, frameCanvas, drawingCanvas, turtleCanvas, turtle } = session;
+  frameCtx.save();
+  frameCtx.setTransform(1, 0, 0, 1, 0, 0);
+  frameCtx.fillStyle = turtle.bgcolor || opts.bg;
+  frameCtx.fillRect(0, 0, opts.width, opts.height);
+  frameCtx.drawImage(drawingCanvas, 0, 0);
+  if (showTurtle && turtle.visible) {
+    session.flushTurtleOverlay();
+    frameCtx.drawImage(turtleCanvas, 0, 0);
+  }
+  frameCtx.restore();
+  const img = frameCtx.getImageData(0, 0, opts.width, opts.height);
+  return Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+}
+
+function instrumentSession(session, opts, { onTurtleOp, onWait, flushBackpressure } = {}) {
+  const { logo, turtle } = session;
+  let turtleOps = 0;
+  let execCalls = 0;
+  let timedOut = false;
+
+  const deadline = Date.now() + opts.timeoutMs;
+  const checkLimits = () => {
+    if (timedOut || Date.now() > deadline) {
+      timedOut = true;
+      throw new Error(`Program timed out after ${Math.round(opts.timeoutMs / 1000)}s`);
+    }
+    if (turtleOps > opts.maxOps) {
+      throw new Error(`Program exceeded ${opts.maxOps} turtle operations (possible infinite loop)`);
+    }
+    if (execCalls > opts.maxExecCalls) {
+      throw new Error(`Program exceeded ${opts.maxExecCalls} execution steps (possible infinite loop)`);
+    }
+  };
+
+  const origExecute = logo.execute;
+  logo.execute = async (statements, options) => {
+    execCalls++;
+    checkLimits();
+    if (flushBackpressure) {
+      await flushBackpressure();
+    }
+    return origExecute(statements, options);
+  };
+
+  const bumpOp = (kind) => {
+    turtleOps++;
+    checkLimits();
+    if (onTurtleOp) {
+      onTurtleOp(turtleOps, kind);
+    }
+  };
+
+  for (const method of ['move', 'turn', 'home', 'clear', 'clearscreen', 'drawtext', 'fillpath', 'fill', 'arc']) {
+    const orig = turtle[method].bind(turtle);
+    turtle[method] = (...a) => {
+      const res = orig(...a);
+      bumpOp(method);
+      return res;
+    };
+  }
+
+  const proto = Object.getPrototypeOf(turtle);
+  for (const prop of ['position', 'heading', 'bgcolor']) {
+    const desc = Object.getOwnPropertyDescriptor(proto, prop);
+    if (desc && desc.get && desc.set) {
+      Object.defineProperty(turtle, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get() { return desc.get.call(this); },
+        set(val) {
+          desc.set.call(this, val);
+          bumpOp(prop);
+        },
+      });
+    }
+  }
+
+  // Wait: track frame pauses instead of sleeping wall-clock time
+  const maxWaitFramesTotal = Math.max(0, Math.round(opts.maxWaitSeconds * opts.fps));
+  let usedWaitFrames = 0;
+  const waitPrim = async (time) => {
+    const n = Number(time);
+    if (!Number.isFinite(n) || n < 0) {
+      throw new Error('WAIT: Expected non-negative number');
+    }
+    const rawFrames = Math.round((n / 60) * opts.fps);
+    const remaining = Math.max(0, maxWaitFramesTotal - usedWaitFrames);
+    const frames = Math.min(rawFrames, remaining, Math.round(1.5 * opts.fps));
+    usedWaitFrames += frames;
+    if (frames > 0 && onWait) {
+      await onWait(frames);
+    }
+  };
+  waitPrim.minimum = 1;
+  waitPrim.default = 1;
+  waitPrim.maximum = 1;
+  waitPrim.primitive = true;
+  logo.routines.set('wait', waitPrim);
+
+  return {
+    getTurtleOps: () => turtleOps,
+    getWaitFrames: () => usedWaitFrames,
+  };
+}
+
+function writeFrame(stream, buf) {
+  if (stream.write(buf)) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    stream.once('drain', resolve);
+    stream.once('error', reject);
+  });
+}
+
+async function runProgram(program, opts) {
+  const seed = Math.floor(Math.random() * 0x7fffffff) || 1;
+
+  // --- Pass 1: dry-run for validation + op count ---
+  const drySession = createLogoSession(opts, seed);
+  const dryStats = instrumentSession(drySession, opts, {});
+  await drySession.logo.run(program);
+
+  const totalOps = dryStats.getTurtleOps();
+  const stride = Math.max(1, Math.ceil(totalOps / Math.max(1, opts.maxDrawFrames)));
+
+  // Check if anything was actually drawn onto the canvas compared to initial blank bg
+  const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
+  const finalDrawingBuf = compositeFrame(drySession, opts, { showTurtle: false });
+  const isBlank = initialBuf.equals(finalDrawingBuf);
+
+  // --- Pass 2: render & pipe raw RGBA frames directly to ffmpeg ---
+  const ffmpegArgs = [
+    '-y',
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-f', 'rawvideo',
+    '-pixel_format', 'rgba',
+    '-video_size', `${opts.width}x${opts.height}`,
+    '-framerate', String(opts.fps),
+    '-i', 'pipe:0',
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', '22',
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    opts.output,
+  ];
+
+  const ffmpeg = spawn(opts.ffmpeg, ffmpegArgs, {
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  let ffmpegStderr = '';
+  ffmpeg.stderr.on('data', (chunk) => {
+    ffmpegStderr += chunk.toString();
+  });
+
+  const ffmpegExit = new Promise((resolve, reject) => {
+    ffmpeg.on('error', reject);
+    ffmpeg.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited with code ${code}: ${ffmpegStderr.trim()}`));
+    });
+  });
+
+  let framesWritten = 0;
+  let lastOpCaptured = 0;
+
+  const renderSession = createLogoSession(opts, seed);
+
+  // Emit opening frame
+  await writeFrame(ffmpeg.stdin, compositeFrame(renderSession, opts));
+  framesWritten++;
+
+  // Chain async writes cleanly while jslogo runs synchronously/async
+  let writeChain = Promise.resolve();
+  let queuedWrites = 0;
+  const enqueueFrames = (buf, count = 1) => {
+    queuedWrites++;
+    writeChain = writeChain.then(async () => {
+      try {
+        for (let i = 0; i < count; i++) {
+          await writeFrame(ffmpeg.stdin, buf);
+          framesWritten++;
+        }
+      } finally {
+        queuedWrites--;
+      }
+    });
+    return writeChain;
+  };
+
+  instrumentSession(renderSession, opts, {
+    flushBackpressure: async () => {
+      if (queuedWrites >= 4) {
+        await writeChain;
+      }
+    },
+    onTurtleOp: (opNum) => {
+      if (opNum % stride === 0) {
+        lastOpCaptured = opNum;
+        const buf = compositeFrame(renderSession, opts);
+        enqueueFrames(buf, 1);
+      }
+    },
+    onWait: (waitFrames) => {
+      const buf = compositeFrame(renderSession, opts);
+      return enqueueFrames(buf, waitFrames);
+    },
+  });
+
+  try {
+    await renderSession.logo.run(program);
+    await writeChain;
+
+    // Ensure final drawn state is captured if last ops fell between strides
+    if (lastOpCaptured < totalOps || framesWritten <= 1) {
+      await writeFrame(ffmpeg.stdin, compositeFrame(renderSession, opts));
+      framesWritten++;
+    }
+
+    // Hold final frame for holdSeconds (turtle hidden or subtle? keep turtle visible if program left it visible)
+    const holdFrames = Math.max(1, Math.round(opts.holdSeconds * opts.fps));
+    const endBuf = compositeFrame(renderSession, opts);
+    for (let i = 0; i < holdFrames; i++) {
+      await writeFrame(ffmpeg.stdin, endBuf);
+      framesWritten++;
+    }
+
+    ffmpeg.stdin.end();
+    await ffmpegExit;
+  } catch (err) {
+    try { ffmpeg.stdin.destroy(); } catch {}
+    try { ffmpeg.kill('SIGKILL'); } catch {}
+    throw err;
+  }
+
+  return {
+    ok: true,
+    output: opts.output,
+    width: opts.width,
+    height: opts.height,
+    fps: opts.fps,
+    turtle_ops: totalOps,
+    stride,
+    frames: framesWritten,
+    duration_seconds: Number((framesWritten / opts.fps).toFixed(2)),
+    blank: isBlank,
+    text_output: renderSession.textOutput.join(''),
+  };
+}
+
+async function main() {
+  const opts = parseArgs(process.argv);
+  const program = fs.readFileSync(opts.input, 'utf8');
+  const result = await runProgram(program, opts);
+  if (opts.json) {
+    process.stdout.write(JSON.stringify(result) + '\n');
+  } else {
+    process.stdout.write(
+      `Rendered ${result.output} (${result.frames} frames, ${result.duration_seconds}s, ${result.turtle_ops} ops, blank=${result.blank})\n`
+    );
+  }
+}
+
+main().catch((err) => {
+  const message = err?.message || String(err);
+  process.stderr.write(message + '\n');
+  process.exit(1);
+});

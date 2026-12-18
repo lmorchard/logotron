@@ -1,0 +1,192 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from logotron.bot import Bot
+from logotron.config import Config
+from logotron.logo_runner import RenderResult
+from logotron.storage import Storage
+
+
+class FakeClient:
+    def __init__(self, notifications=None):
+        self._notifications = notifications or []
+        self.media_posts = []
+        self.status_posts = []
+        self.dismissed = []
+
+    def notifications(self, types=None):
+        return list(self._notifications)
+
+    def media_post(self, filename, mime_type, **kwargs):
+        self.media_posts.append((filename, mime_type, kwargs))
+        return {"id": f"media-{len(self.media_posts)}"}
+
+    def status_post(self, status, **kwargs):
+        self.status_posts.append((status, kwargs))
+        return {"id": f"post-{len(self.status_posts)}"}
+
+    def notifications_dismiss(self, nid):
+        self.dismissed.append(nid)
+
+
+class FakeRunner:
+    def __init__(self, *, ok=True, error="", blank=False):
+        self.ok = ok
+        self.error = error
+        self.blank = blank
+        self.calls = []
+
+    def render(self, source, output_path, work_dir=None):
+        self.calls.append(source)
+        if self.ok:
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(output_path).write_bytes(b"fake-mp4")
+            return RenderResult(
+                ok=True,
+                video_path=Path(output_path),
+                duration_seconds=4.0,
+                turtle_ops=16,
+                frames=120,
+                blank=self.blank,
+            )
+        return RenderResult(ok=False, error=self.error)
+
+
+def _mention_notif(
+    *,
+    nid="100",
+    sid="200",
+    acct="alice@example.social",
+    visibility="public",
+    spoiler="",
+    content="<p>@logotron #logo repeat 4 [ fd 50 rt 90 ]</p>",
+    is_bot=False,
+):
+    return {
+        "id": nid,
+        "type": "mention",
+        "account": {"acct": acct, "bot": is_bot},
+        "status": {
+            "id": sid,
+            "visibility": visibility,
+            "spoiler_text": spoiler,
+            "content": content,
+            "tags": [],
+        },
+    }
+
+
+def test_bot_replies_to_public_and_unlisted_and_dedups():
+    cfg = Config(api_base_url="https://example.social", access_token="tok", db_path=":memory:")
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=True)
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    notif = _mention_notif(visibility="unlisted", spoiler="Tiny Box")
+    res = bot.handle_notification(notif)
+    assert res["action"] == "replied"
+    assert len(client.media_posts) == 1
+    assert len(client.status_posts) == 1
+    assert client.status_posts[0][1]["visibility"] == "unlisted"
+    assert "Tiny Box" in client.status_posts[0][0]
+    assert client.dismissed == ["100"]
+
+    # Second pass skips duplicate notification id
+    res2 = bot.handle_notification(notif)
+    assert res2["action"] == "skipped"
+    assert len(client.status_posts) == 1
+
+
+def test_bot_ignores_direct_and_bot_accounts():
+    cfg = Config(db_path=":memory:")
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=True)
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    assert bot.handle_notification(_mention_notif(visibility="direct"))["action"] == "ignored"
+    assert bot.handle_notification(_mention_notif(is_bot=True))["action"] == "ignored"
+    assert len(runner.calls) == 0
+
+
+def test_bot_replies_with_error_when_logo_fails():
+    cfg = Config(db_path=":memory:", reply_on_error=True)
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=False, error="Don't know how to TURNS")
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    res = bot.handle_notification(_mention_notif())
+    assert res["action"] == "error"
+    assert len(client.status_posts) == 1
+    assert "TURNS" in client.status_posts[0][0]
+
+
+def test_bot_dry_run_does_not_post_or_mark_notification(tmp_path):
+    cfg = Config(db_path=":memory:")
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=True)
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    out_mp4 = tmp_path / "sim.mp4"
+    res = bot.handle_notification(
+        _mention_notif(content="@logotron repeat 4 [ fd 50 rt 90 ] #logo", spoiler="Box"),
+        dry_run=True,
+        output_path=out_mp4,
+        is_html=False,
+    )
+    assert res["action"] == "replied"
+    assert out_mp4.is_file()
+    assert len(client.status_posts) == 0
+    assert not db.is_notification_processed("100")
+
+
+def test_scheduled_demo_respects_idle_and_interval():
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="qwen2.5",
+        demo_enabled=True,
+        demo_interval_hours=12.0,
+        demo_min_idle_hours=6.0,
+    )
+    db = Storage(":memory:")
+    bot = Bot(cfg, storage=db, runner=FakeRunner(), client=FakeClient())
+
+    # Initially no submissions and no prior demos -> ready
+    assert bot.should_post_scheduled_demo()
+
+    # Recent submission blocks scheduled demo during idle window
+    db.record_submission(
+        status_id="s1",
+        acct="alice",
+        title="Test",
+        source="fd 50",
+        succeeded=True,
+    )
+    assert not bot.should_post_scheduled_demo()
+
+    # Future time past idle window and interval -> ready again
+    future = datetime.now(UTC) + timedelta(hours=7)
+    assert bot.should_post_scheduled_demo(now=future)
+
+
+def test_resolve_stream_mode_auto_detects_websocket_vs_sse():
+    class WsClient(FakeClient):
+        def instance(self):
+            return {"urls": {"streaming_api": "wss://gts.lmorchard.com"}}
+
+    class SseClient(FakeClient):
+        def instance(self):
+            return {"urls": {"streaming_api": "https://toot.example.com"}}
+
+    bot_ws = Bot(Config(db_path=":memory:"), storage=Storage(":memory:"), runner=FakeRunner(), client=WsClient())
+    assert bot_ws._resolve_stream_mode() == "websocket"
+
+    bot_sse = Bot(Config(db_path=":memory:"), storage=Storage(":memory:"), runner=FakeRunner(), client=SseClient())
+    assert bot_sse._resolve_stream_mode() == "sse"
+
+    bot_poll = Bot(Config(db_path=":memory:", stream_mode="poll"), storage=Storage(":memory:"), runner=FakeRunner(), client=WsClient())
+    assert bot_poll._resolve_stream_mode() == "poll"
