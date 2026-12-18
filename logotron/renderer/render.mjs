@@ -293,26 +293,37 @@ function writeFrame(stream, buf) {
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
-    stream.once('drain', resolve);
-    stream.once('error', reject);
+    const onDrain = () => {
+      stream.off('error', onError);
+      resolve();
+    };
+    const onError = (err) => {
+      stream.off('drain', onDrain);
+      reject(err);
+    };
+    stream.once('drain', onDrain);
+    stream.once('error', onError);
   });
+}
+
+async function runDryPass(program, opts, seed) {
+  const drySession = createLogoSession(opts, seed);
+  const dryStats = instrumentSession(drySession, opts, {});
+  await drySession.logo.run(program);
+
+  const totalOps = dryStats.getTurtleOps();
+  const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
+  const finalDrawingBuf = compositeFrame(drySession, opts, { showTurtle: false });
+  const isBlank = initialBuf.equals(finalDrawingBuf);
+  return { totalOps, isBlank };
 }
 
 async function runProgram(program, opts) {
   const seed = Math.floor(Math.random() * 0x7fffffff) || 1;
 
   // --- Pass 1: dry-run for validation + op count ---
-  const drySession = createLogoSession(opts, seed);
-  const dryStats = instrumentSession(drySession, opts, {});
-  await drySession.logo.run(program);
-
-  const totalOps = dryStats.getTurtleOps();
+  const { totalOps, isBlank } = await runDryPass(program, opts, seed);
   const stride = Math.max(1, Math.ceil(totalOps / Math.max(1, opts.maxDrawFrames)));
-
-  // Check if anything was actually drawn onto the canvas compared to initial blank bg
-  const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
-  const finalDrawingBuf = compositeFrame(drySession, opts, { showTurtle: false });
-  const isBlank = initialBuf.equals(finalDrawingBuf);
 
   // --- Pass 2: render & pipe raw RGBA frames directly to ffmpeg ---
   const ffmpegArgs = [
@@ -324,6 +335,7 @@ async function runProgram(program, opts) {
     '-video_size', `${opts.width}x${opts.height}`,
     '-framerate', String(opts.fps),
     '-i', 'pipe:0',
+    '-threads', '2',
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-crf', '22',
@@ -377,7 +389,7 @@ async function runProgram(program, opts) {
 
   instrumentSession(renderSession, opts, {
     flushBackpressure: async () => {
-      if (queuedWrites >= 4) {
+      if (queuedWrites >= 1) {
         await writeChain;
       }
     },

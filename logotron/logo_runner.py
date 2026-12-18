@@ -89,6 +89,7 @@ class LogoRunner:
                 "HOME": str(tmpdir),
                 "TMPDIR": str(tmpdir),
                 "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "NODE_OPTIONS": "--max-old-space-size=256",
             }
 
             self.logger.debug("Running jslogo renderer for %s", output_path)
