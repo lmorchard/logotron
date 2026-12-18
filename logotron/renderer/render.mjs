@@ -361,8 +361,67 @@ async function runDryPass(program, opts, seed) {
   return { totalOps, isBlank };
 }
 
+async function renderPng(program, opts, seed) {
+  const session = createLogoSession(opts, seed);
+  const stats = instrumentSession(session, opts, {});
+  await session.logo.run(program);
+
+  const totalOps = stats.getTurtleOps();
+  const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
+  const finalDrawingBuf = compositeFrame(session, opts, { showTurtle: false });
+  const isBlank = initialBuf.equals(finalDrawingBuf);
+  const frameBuf = compositeFrame(session, opts, { showTurtle: true });
+
+  const ffmpegArgs = [
+    '-y',
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-f', 'rawvideo',
+    '-pixel_format', 'rgba',
+    '-video_size', `${opts.width}x${opts.height}`,
+    '-i', 'pipe:0',
+    '-frames:v', '1',
+    opts.output,
+  ];
+  const ffmpeg = spawn(opts.ffmpeg, ffmpegArgs, {
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  let ffmpegStderr = '';
+  ffmpeg.stderr.on('data', (chunk) => {
+    ffmpegStderr += chunk.toString();
+  });
+  const ffmpegExit = new Promise((resolve, reject) => {
+    ffmpeg.on('error', reject);
+    ffmpeg.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited with code ${code}: ${ffmpegStderr.trim()}`));
+    });
+  });
+
+  await writeFrame(ffmpeg.stdin, frameBuf);
+  ffmpeg.stdin.end();
+  await ffmpegExit;
+
+  return {
+    ok: true,
+    output: opts.output,
+    width: opts.width,
+    height: opts.height,
+    fps: opts.fps,
+    turtle_ops: totalOps,
+    stride: 1,
+    frames: 1,
+    duration_seconds: 0,
+    blank: isBlank,
+    text_output: session.textOutput.join(''),
+  };
+}
+
 async function runProgram(program, opts) {
   const seed = Math.floor(Math.random() * 0x7fffffff) || 1;
+  if (opts.output.toLowerCase().endsWith('.png')) {
+    return renderPng(program, opts, seed);
+  }
 
   // --- Pass 1: dry-run for validation + op count ---
   const { totalOps, isBlank } = await runDryPass(program, opts, seed);

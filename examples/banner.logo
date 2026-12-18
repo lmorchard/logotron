@@ -1,0 +1,78 @@
+; Colorful Logo Mandala & Spirograph Banner (render at 1500x500)
+
+to starburst :cx :cy :n :r :col1 :col2 :w
+  pu setxy :cx :cy
+  setpensize :w
+  repeat :n [
+    pu setxy :cx :cy
+    seth (repcount * (360 / :n))
+    ifelse (repcount % 2) = 0 [ setpencolor :col1 ] [ setpencolor :col2 ]
+    pd fd :r
+  ]
+end
+
+to rosette :cx :cy :petals :sides :side :turn :palette
+  pu setxy :cx :cy seth 0
+  setpensize 2
+  repeat :petals [
+    setpencolor pick :palette
+    pd
+    repeat :sides [
+      fd :side
+      rt (360 / :sides)
+    ]
+    rt :turn
+  ]
+end
+
+to rings :cx :cy :r1 :step :count :col
+  pu setxy :cx :cy seth 0
+  setpensize 1
+  setpencolor :col
+  repeat :count [
+    arc 360 (:r1 + (repcount - 1) * :step)
+  ]
+end
+
+cs
+
+; Subtle horizon/wave grid across the full 1500x500 canvas
+setpensize 1
+repeat 30 [
+  pu setxy (-750 + (repcount - 1) * 52) -250 seth 35
+  setpencolor [14 26 40]
+  pd fd 620
+]
+repeat 30 [
+  pu setxy (-750 + (repcount - 1) * 52) 250 seth 145
+  setpencolor [22 20 42]
+  pd fd 620
+]
+
+; Distant concentric glow rings
+rings -480 0 110 28 5 [18 42 54]
+rings 0 0 130 30 6 [36 24 56]
+rings 480 0 110 28 5 [18 42 54]
+
+; Side accent starbursts
+starburst -240 110 24 85 "deepskyblue "violet 1
+starburst 240 -110 24 85 "coral "gold 1
+starburst -660 -120 18 65 "springgreen "cyan 1
+starburst 660 120 18 65 "hotpink "gold 1
+
+; Left colorful rosette (hexagons)
+rosette -480 0 36 6 95 10 [cyan deepskyblue springgreen gold]
+
+; Right colorful rosette (pentagons)
+rosette 480 0 36 5 110 10 [hotpink violet coral gold]
+
+; Center grand spirograph (squares + stars)
+rosette 0 0 48 4 150 7.5 [gold hotpink cyan springgreen violet]
+starburst 0 0 36 115 "gold "hotpink 2
+
+; Bright inner jewel rings
+pu setxy 0 0 seth 0 setpensize 3 setpencolor "cyan pd arc 360 46
+pu setxy -480 0 seth 0 setpensize 2 setpencolor "gold pd arc 360 36
+pu setxy 480 0 seth 0 setpensize 2 setpencolor "springgreen pd arc 360 36
+
+ht

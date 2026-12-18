@@ -1,0 +1,124 @@
+; Robotic Turtle Avatar (render at 600x600)
+
+to dot :x :y :sz :col
+  pu setxy :x :y
+  setpensize :sz
+  setpencolor :col
+  pd fd 0.01
+end
+
+to limb :cx :cy :ang :len :w
+  pu setxy :cx :cy seth :ang
+  setpensize :w
+  setpencolor "cyan
+  pd fd :len
+  setpensize :w - 10
+  setpencolor [24 34 48]
+  bk :len
+  pu setxy :cx :cy seth :ang fd (:len - 8)
+  setpensize 12
+  setpencolor "gold
+  pd fd 0.01
+end
+
+to poly_centered :cx :cy :sides :rad :fillcol :bordercol :borderw
+  localmake "side (2 * :rad * sin (180 / :sides))
+  localmake "apothem (:rad * cos (180 / :sides))
+  pu setxy (:cx - :side / 2) (:cy + :apothem)
+  seth 90
+  setpensize :borderw
+  setpencolor :bordercol
+  pd
+  filled :fillcol [
+    repeat :sides [
+      fd :side
+      rt (360 / :sides)
+    ]
+  ]
+end
+
+cs
+
+; Subtle radar/circuit halo around emblem
+pu setxy 0 -10 seth 0 pd
+setpensize 2
+setpencolor [14 34 42]
+arc 360 258
+setpencolor [18 48 56]
+arc 360 228
+repeat 12 [
+  pu setxy 0 -10 seth (repcount * 30) fd 228
+  pd fd 30
+]
+
+; Tail spike
+pu setxy 0 -115 seth 180
+setpensize 4
+setpencolor "cyan
+pd
+filled [24 34 48] [
+  rt 20 fd 58
+  lt 110 fd 39.7
+  lt 110 fd 58
+]
+
+; Four mechanical flippers/legs
+limb -68 55 -48 86 44
+limb 68 55 48 86 44
+limb -68 -80 -132 82 44
+limb 68 -80 132 82 44
+
+; Neck & Antenna
+pu setxy 0 95 seth 0
+setpensize 38
+setpencolor "cyan
+pd fd 62
+setpensize 28
+setpencolor [24 34 48]
+bk 62
+
+; Antenna stalk + glowing beacon
+pu setxy 0 198 seth 0
+setpensize 5
+setpencolor "cyan
+pd fd 44
+dot 0 246 22 "hotpink
+dot 0 246 10 "gold
+
+; Robotic Head + Visor + Glowing Eyes
+poly_centered 0 165 8 52 [24 36 52] "cyan 5
+pu setxy -26 172 seth 90
+setpensize 22
+setpencolor [6 10 18]
+pd fd 52
+dot -18 172 13 [20 99 70]
+dot 18 172 13 [20 99 70]
+dot -16 174 4 "white
+dot 20 174 4 "white
+
+; Armored Octagonal Cyber-Shell
+poly_centered 0 -15 8 134 [14 54 48] "springgreen 6
+
+; Inner Hexagonal Circuit Plate
+poly_centered 0 -15 6 88 [10 26 38] "cyan 4
+
+; Radiating circuit traces & nodes
+repeat 6 [
+  pu setxy 0 -15 seth ((repcount - 1) * 60 + 30)
+  setpensize 3
+  setpencolor "gold
+  pd fd 74
+  pu setxy 0 -15 seth ((repcount - 1) * 60 + 30) fd 76
+  setpensize 10
+  setpencolor "gold
+  pd fd 0.01
+]
+
+; Glowing Central Power Core
+dot 0 -15 44 "cyan
+dot 0 -15 34 [10 24 34]
+dot 0 -15 24 "gold
+dot 0 -15 12 "hotpink
+dot 0 -15 5 "white
+
+ht
