@@ -81,8 +81,8 @@ function createLogoSession(opts, seed) {
   const drawingCtx = drawingCanvas.getContext('2d');
   const turtleCanvas = createCanvas(opts.width, opts.height);
   const turtleCtx = turtleCanvas.getContext('2d');
-  const frameCanvas = createCanvas(opts.width, opts.height);
-  const frameCtx = frameCanvas.getContext('2d');
+  const bgProbeCanvas = createCanvas(1, 1);
+  const bgProbeCtx = bgProbeCanvas.getContext('2d');
 
   // Attach floodFill to @napi-rs/canvas context prototype inside an isolated VM context
   const ctxProto = Object.getPrototypeOf(drawingCtx);
@@ -163,14 +163,27 @@ function createLogoSession(opts, seed) {
     logo.routines.set(cmd, noop);
   }
 
+  let cachedBgStr = null;
+  let cachedBgRgb = [22, 24, 34];
+
   return {
     logo,
     turtle,
     drawingCanvas,
     turtleCanvas,
-    frameCanvas,
-    frameCtx,
     textOutput,
+    getBgRgb(fallback) {
+      const colorStr = turtle.bgcolor || fallback;
+      if (colorStr !== cachedBgStr) {
+        bgProbeCtx.clearRect(0, 0, 1, 1);
+        bgProbeCtx.fillStyle = colorStr;
+        bgProbeCtx.fillRect(0, 0, 1, 1);
+        const px = bgProbeCanvas.data();
+        cachedBgRgb = [px[0], px[1], px[2]];
+        cachedBgStr = colorStr;
+      }
+      return cachedBgRgb;
+    },
     flushTurtleOverlay() {
       if (pendingTick) {
         const fn = pendingTick;
@@ -181,20 +194,50 @@ function createLogoSession(opts, seed) {
   };
 }
 
-function compositeFrame(session, opts, { showTurtle = true } = {}) {
-  const { frameCtx, frameCanvas, drawingCanvas, turtleCanvas, turtle } = session;
-  frameCtx.save();
-  frameCtx.setTransform(1, 0, 0, 1, 0, 0);
-  frameCtx.fillStyle = turtle.bgcolor || opts.bg;
-  frameCtx.fillRect(0, 0, opts.width, opts.height);
-  frameCtx.drawImage(drawingCanvas, 0, 0);
+function compositeFrame(session, opts, { showTurtle = true, outBuf = null } = {}) {
+  const { drawingCanvas, turtleCanvas, turtle } = session;
+  const drawBuf = drawingCanvas.data();
+  const len = drawBuf.length;
+  const out = outBuf || Buffer.allocUnsafe(len);
+  drawBuf.copy(out);
+
+  const [br, bg, bb] = session.getBgRgb(opts.bg);
+  for (let i = 0; i < len; i += 4) {
+    const a = out[i + 3];
+    if (a < 255) {
+      if (a === 0) {
+        out[i] = br;
+        out[i + 1] = bg;
+        out[i + 2] = bb;
+      } else {
+        const inv = 255 - a;
+        out[i] = (out[i] * a + br * inv + 127) >> 8;
+        out[i + 1] = (out[i + 1] * a + bg * inv + 127) >> 8;
+        out[i + 2] = (out[i + 2] * a + bb * inv + 127) >> 8;
+      }
+      out[i + 3] = 255;
+    }
+  }
+
   if (showTurtle && turtle.visible) {
     session.flushTurtleOverlay();
-    frameCtx.drawImage(turtleCanvas, 0, 0);
+    const tBuf = turtleCanvas.data();
+    for (let i = 0; i < len; i += 4) {
+      const ta = tBuf[i + 3];
+      if (ta === 255) {
+        out[i] = tBuf[i];
+        out[i + 1] = tBuf[i + 1];
+        out[i + 2] = tBuf[i + 2];
+      } else if (ta > 0) {
+        const inv = 255 - ta;
+        out[i] = (tBuf[i] * ta + out[i] * inv + 127) >> 8;
+        out[i + 1] = (tBuf[i + 1] * ta + out[i + 1] * inv + 127) >> 8;
+        out[i + 2] = (tBuf[i + 2] * ta + out[i + 2] * inv + 127) >> 8;
+      }
+    }
   }
-  frameCtx.restore();
-  const img = frameCtx.getImageData(0, 0, opts.width, opts.height);
-  return Buffer.from(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+
+  return out;
 }
 
 function instrumentSession(session, opts, { onTurtleOp, onWait, flushBackpressure } = {}) {
