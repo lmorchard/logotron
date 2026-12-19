@@ -1,0 +1,15 @@
+; Embedded Corner Squares Fractal (FMSLogo Workshop)
+setpensize 1.5
+
+to square_fractal :length :depth
+  if :depth = 0 [stop]
+  setpencolor pick [cyan gold hotpink aquamarine]
+  repeat 4 [
+    fd :length
+    rt 90
+    square_fractal :length * 0.42 :depth - 1
+  ]
+end
+
+pu setpos [-100 -100] pd seth 0
+square_fractal 200 4

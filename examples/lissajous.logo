@@ -1,0 +1,8 @@
+; Lissajous Harmonic Knot (1997 Logo 15-Word Challenge - Classic Math Prize)
+setpensize 2
+setpencolor "cyan
+pu setxy 0 0 pd
+for [t 0 360] [
+  if (modulo :t 60) = 0 [setpencolor pick [cyan deepskyblue aquamarine violet hotpink]]
+  setxy (240 * sin (3 * :t)) (190 * sin (4 * :t))
+]

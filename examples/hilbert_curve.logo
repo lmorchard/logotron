@@ -1,0 +1,21 @@
+; Hilbert Space-Filling Curve (NRICH Maths Logo Challenge)
+setpensize 2
+setpencolor "springgreen
+
+to hilbert :a :lev :rat
+  if :lev = 0 [stop]
+  lt 90 * :rat
+  hilbert :a :lev - 1 :rat * -1
+  fd :a
+  rt 90 * :rat
+  hilbert :a :lev - 1 :rat
+  fd :a
+  hilbert :a :lev - 1 :rat
+  rt 90 * :rat
+  fd :a
+  hilbert :a :lev - 1 :rat * -1
+  lt 90 * :rat
+end
+
+pu setpos [-180 -180] pd seth 90
+hilbert 24 4 1

@@ -207,3 +207,80 @@ def test_dismiss_405_disables_future_dismiss_calls():
     bot.handle_notification(_mention_notif(nid="n1", sid="s1"))
     bot.handle_notification(_mention_notif(nid="n2", sid="s2"))
     assert client.dismiss_calls == 1
+
+
+def test_concurrent_same_notification_only_replies_once():
+    import threading
+    import time
+
+    class SlowRunner(FakeRunner):
+        def render(self, source, output_path, *, work_dir=None):
+            time.sleep(0.15)
+            return super().render(source, output_path, work_dir=work_dir)
+
+    client = FakeClient()
+    bot = Bot(Config(db_path=":memory:"), storage=Storage(":memory:"), runner=SlowRunner(), client=client)
+    results = []
+
+    def worker(nid):
+        results.append(bot.handle_notification(_mention_notif(nid=nid, sid="same-status")))
+
+    t1 = threading.Thread(target=worker, args=("n1",))
+    t2 = threading.Thread(target=worker, args=("n1",))
+    t3 = threading.Thread(target=worker, args=("n2-dup-status",))
+    t1.start()
+    time.sleep(0.02)
+    t2.start()
+    t3.start()
+    t1.join()
+    t2.join()
+    t3.join()
+
+    assert len(client.status_posts) == 1
+    assert sum(1 for r in results if r["action"] == "replied") == 1
+    assert sum(1 for r in results if r["action"] == "skipped") == 2
+
+
+def test_concurrent_scheduled_demo_only_posts_once():
+    import threading
+    import time
+
+    class SlowDemoGen:
+        def __init__(self):
+            self.calls = 0
+
+        def generate_and_render(self, output_path, *, riff=None):
+            from logotron.llm_demo import DemoArtifact
+            from logotron.logo_runner import RenderResult
+
+            self.calls += 1
+            time.sleep(0.15)
+            output_path.write_bytes(b"mp4")
+            return DemoArtifact(
+                title="Concurrent Sketch",
+                commentary="ok",
+                source="fd 50",
+                render_result=RenderResult(ok=True, video_path=output_path, duration_seconds=1.0, turtle_ops=1),
+            )
+
+    client = FakeClient()
+    gen = SlowDemoGen()
+    bot = Bot(
+        Config(db_path=":memory:", demo_enabled=True, llm_base_url="http://x", llm_model="m"),
+        storage=Storage(":memory:"),
+        runner=FakeRunner(),
+        client=client,
+        demo_generator=gen,
+    )
+    results = []
+    t1 = threading.Thread(target=lambda: results.append(bot.maybe_post_scheduled_demo()))
+    t2 = threading.Thread(target=lambda: results.append(bot.maybe_post_scheduled_demo()))
+    t1.start()
+    time.sleep(0.02)
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert gen.calls == 1
+    assert len(client.status_posts) == 1
+    assert sum(1 for r in results if r is not None) == 1

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,12 +38,14 @@ class Storage:
         self.db_path = Path(db_path)
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def _init_schema(self) -> None:
         with self._conn:
@@ -81,11 +84,25 @@ class Storage:
             )
 
     def is_notification_processed(self, notification_id: str) -> bool:
-        row = self._conn.execute(
-            "SELECT 1 FROM processed_notifications WHERE notification_id = ?",
-            (str(notification_id),),
-        ).fetchone()
-        return row is not None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM processed_notifications WHERE notification_id = ?",
+                (str(notification_id),),
+            ).fetchone()
+            return row is not None
+
+    def is_status_processed(self, status_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM processed_notifications WHERE status_id = ?
+                UNION ALL
+                SELECT 1 FROM submissions WHERE status_id = ?
+                LIMIT 1
+                """,
+                (str(status_id), str(status_id)),
+            ).fetchone()
+            return row is not None
 
     def record_notification(
         self,
@@ -94,7 +111,7 @@ class Storage:
         outcome: str,
         error: str = "",
     ) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO processed_notifications
@@ -115,7 +132,7 @@ class Storage:
         error: str = "",
         duration_sec: float = 0.0,
     ) -> int:
-        with self._conn:
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 """
                 INSERT INTO submissions
@@ -151,7 +168,7 @@ class Storage:
         source: str,
         riff_of_submission_id: int | None = None,
     ) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT INTO bot_posts
@@ -162,15 +179,16 @@ class Storage:
             )
 
     def pick_riff_candidate(self) -> Submission | None:
-        row = self._conn.execute(
-            """
-            SELECT id, status_id, acct, title, source, succeeded, error, duration_sec, created_at
-            FROM submissions
-            WHERE succeeded = 1 AND length(trim(source)) > 0
-            ORDER BY RANDOM()
-            LIMIT 1
-            """
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, status_id, acct, title, source, succeeded, error, duration_sec, created_at
+                FROM submissions
+                WHERE succeeded = 1 AND length(trim(source)) > 0
+                ORDER BY RANDOM()
+                LIMIT 1
+                """
+            ).fetchone()
         if not row:
             return None
         return Submission(
@@ -186,25 +204,28 @@ class Storage:
         )
 
     def recent_post_titles(self, limit: int = 10) -> list[str]:
-        rows = self._conn.execute(
-            """
-            SELECT title FROM bot_posts
-            WHERE length(trim(title)) > 0
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT title FROM bot_posts
+                WHERE length(trim(title)) > 0
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
         return [str(r["title"]) for r in rows]
 
     def last_submission_at(self) -> datetime | None:
-        row = self._conn.execute(
-            "SELECT MAX(created_at) AS ts FROM submissions WHERE succeeded = 1"
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(created_at) AS ts FROM submissions WHERE succeeded = 1"
+            ).fetchone()
         return _parse_iso(row["ts"] if row else None)
 
     def last_bot_post_at(self) -> datetime | None:
-        row = self._conn.execute(
-            "SELECT MAX(created_at) AS ts FROM bot_posts"
-        ).fetchone()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MAX(created_at) AS ts FROM bot_posts"
+            ).fetchone()
         return _parse_iso(row["ts"] if row else None)

@@ -1,0 +1,9 @@
+; Gillyflower (1997 Logo 15-Word Challenge - Alessio Plebe)
+setpensize 1.5
+setpencolor "hotpink
+repeat 450 [
+  if (modulo repcount 45) = 1 [setpencolor pick [hotpink violet gold cyan coral]]
+  make "a 73 * sin repcount
+  fd :a
+  rt 88 * cos :a
+]

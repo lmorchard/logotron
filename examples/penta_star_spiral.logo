@@ -1,0 +1,8 @@
+; Penta-Star Spiral (1997 Logo 15-Word Challenge - M.H. Elhefni)
+setpensize 2
+for [l 12 110 4] [
+  setpencolor pick [gold orange coral hotpink cyan]
+  repeat 5 [fd :l rt 144]
+  fd :l
+  rt 30
+]

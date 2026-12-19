@@ -1,0 +1,16 @@
+; Multi-Turtle Starburst Dance (inexorabletash/jslogo setturtle demo)
+setpensize 2
+repeat 6 [
+  setturtle repcount
+  pu home pd
+  seth (repcount - 1) * 60
+  setpencolor pick [cyan hotpink gold springgreen coral violet]
+]
+repeat 36 [
+  make "step repcount
+  repeat 6 [
+    setturtle repcount
+    fd 14 + :step * 2
+    rt 130
+  ]
+]

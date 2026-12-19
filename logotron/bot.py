@@ -79,6 +79,10 @@ class Bot:
         self._client = client
         self._stop_event = threading.Event()
         self._dismiss_supported = True
+        self._notif_lock = threading.Lock()
+        self._in_flight_notifications: set[str] = set()
+        self._in_flight_statuses: set[str] = set()
+        self._demo_lock = threading.Lock()
 
     @property
     def client(self) -> Any:
@@ -109,9 +113,63 @@ class Bot:
         status = notification.get("status") or {}
         status_id = str(status.get("id", ""))
 
-        if not dry_run and nid and self.storage.is_notification_processed(nid):
-            self.logger.debug("Skipping already-processed notification %s", nid)
-            return {"action": "skipped", "reason": "already_processed"}
+        if not dry_run:
+            with self._notif_lock:
+                already_notif = bool(
+                    nid
+                    and (
+                        nid in self._in_flight_notifications
+                        or self.storage.is_notification_processed(nid)
+                    )
+                )
+                already_status = bool(
+                    status_id
+                    and (
+                        status_id in self._in_flight_statuses
+                        or self.storage.is_status_processed(status_id)
+                    )
+                )
+                if already_notif or already_status:
+                    self.logger.debug(
+                        "Skipping already-processed/in-flight notification %s (status %s)",
+                        nid,
+                        status_id,
+                    )
+                    return {"action": "skipped", "reason": "already_processed"}
+                if nid:
+                    self._in_flight_notifications.add(nid)
+                if status_id:
+                    self._in_flight_statuses.add(status_id)
+
+        try:
+            return self._handle_notification_unlocked(
+                notification,
+                nid=nid,
+                status=status,
+                status_id=status_id,
+                dry_run=dry_run,
+                output_path=output_path,
+                is_html=is_html,
+            )
+        finally:
+            if not dry_run:
+                with self._notif_lock:
+                    if nid:
+                        self._in_flight_notifications.discard(nid)
+                    if status_id:
+                        self._in_flight_statuses.discard(status_id)
+
+    def _handle_notification_unlocked(
+        self,
+        notification: dict[str, Any],
+        *,
+        nid: str,
+        status: dict[str, Any],
+        status_id: str,
+        dry_run: bool,
+        output_path: Path | None,
+        is_html: bool,
+    ) -> dict[str, Any]:
 
         if notification.get("type") != "mention":
             return {"action": "ignored", "reason": "not_mention"}
@@ -380,13 +438,18 @@ class Bot:
         )
 
     def maybe_post_scheduled_demo(self) -> dict[str, Any] | None:
-        if not self.should_post_scheduled_demo():
+        if not self._demo_lock.acquire(blocking=False):
             return None
         try:
-            return self.generate_and_post_demo(post=True)
-        except Exception:
-            self.logger.exception("Scheduled LLM demo failed")
-            return None
+            if not self.should_post_scheduled_demo():
+                return None
+            try:
+                return self.generate_and_post_demo(post=True)
+            except Exception:
+                self.logger.exception("Scheduled LLM demo failed")
+                return None
+        finally:
+            self._demo_lock.release()
 
     def _demo_loop(self) -> None:
         while not self._stop_event.wait(timeout=300):

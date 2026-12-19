@@ -1,0 +1,11 @@
+; Samanid Mancala (Curly Logo Gallery - 7-fold geometric weave)
+setpencolor "gold
+pu setpos [-50 -100] pd seth 0
+setpensize 5
+repeat 7 [
+  setpencolor pick [gold cyan coral aquamarine violet]
+  fd 200
+  rt 360 * 1.5 / 7
+  fd 80
+  rt 360 * 1.5 / 7
+]

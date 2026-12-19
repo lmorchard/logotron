@@ -1,0 +1,20 @@
+; Heighway Dragon Curve (Abelson & diSessa, Turtle Geometry / Curly Logo)
+setpensize 2
+setpencolor "coral
+
+to ldragon :size :level
+  if :level = 0 [fd :size stop]
+  ldragon :size :level - 1
+  lt 90
+  rdragon :size :level - 1
+end
+
+to rdragon :size :level
+  if :level = 0 [fd :size stop]
+  ldragon :size :level - 1
+  rt 90
+  rdragon :size :level - 1
+end
+
+pu setpos [-80 -40] pd seth 0
+ldragon 6 11

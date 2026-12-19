@@ -1,0 +1,10 @@
+; Slalom Scrolls (1997 Logo 15-Word Challenge - Keith Enevoldsen)
+window
+setpensize 2
+setpencolor "aquamarine
+pu setpos [-120 0] pd seth 45
+for [i 0 1200] [
+  if (modulo :i 150) = 0 [setpencolor pick [aquamarine cyan gold coral violet]]
+  fd 5
+  rt (90 * sin :i)
+]

@@ -85,3 +85,41 @@ def test_llm_demo_raises_after_max_attempts(tmp_path):
 
     with pytest.raises(RuntimeError, match="Failed to generate a valid Logo demo"):
         gen.generate_and_render(tmp_path / "demo.mp4", max_attempts=2)
+
+
+def test_llm_demo_falls_back_to_example_library_when_riffing(tmp_path):
+    from logotron.llm_demo import load_example_seeds
+
+    seeds = load_example_seeds()
+    assert len(seeds) >= 15
+
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="test-model",
+    )
+
+    class OkRunner:
+        def render(self, source, output_path, work_dir=None):
+            Path(output_path).write_bytes(b"good")
+            return RenderResult(
+                ok=True,
+                video_path=Path(output_path),
+                blank=False,
+                frames=90,
+                duration_seconds=3.0,
+                turtle_ops=10,
+            )
+
+    seen_prompts = []
+
+    def fake_chat(messages):
+        seen_prompts.append(messages[-1]["content"])
+        return '{"title": "Remixed Snowflake", "commentary": "Fresh spin!", "code": "repeat 6 [fd 80 rt 60]"}'
+
+    gen = LlmDemoGenerator(cfg, OkRunner(), Storage(":memory:"))
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    artifact = gen.generate_and_render(tmp_path / "riff.mp4", riff=True)
+    assert artifact.riff_of is None
+    assert "remix/riff" in seen_prompts[0]

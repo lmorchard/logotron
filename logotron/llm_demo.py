@@ -67,6 +67,30 @@ class DemoArtifact:
     riff_of: Submission | None = None
 
 
+DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
+EXCLUDED_EXAMPLE_STEMS = {"avatar", "banner"}
+
+
+def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]]:
+    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+    if not directory.is_dir():
+        return []
+    seeds: list[tuple[str, str]] = []
+    for path in sorted(directory.glob("*.logo")):
+        if path.stem in EXCLUDED_EXAMPLE_STEMS:
+            continue
+        source = path.read_text(encoding="utf-8").strip()
+        if not source:
+            continue
+        first_line = source.splitlines()[0].strip()
+        if first_line.startswith(";"):
+            title = sanitize_title(first_line.lstrip(";").strip())
+        else:
+            title = path.stem.replace("_", " ").title()
+        seeds.append((title or path.stem.title(), source))
+    return seeds
+
+
 def _parse_llm_json(text: str) -> dict[str, str]:
     raw = text.strip()
     # Strip outer markdown code fence if the model wrapped JSON in ```json ... ```
@@ -125,7 +149,11 @@ class LlmDemoGenerator:
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(f"Unexpected LLM response shape: {body}") from exc
 
-    def _build_user_prompt(self, riff_candidate: Submission | None) -> str:
+    def _build_user_prompt(
+        self,
+        riff_candidate: Submission | None,
+        example_seed: tuple[str, str] | None = None,
+    ) -> str:
         recent = self.storage.recent_post_titles(8) if self.storage else []
         avoid_note = f"\nAvoid repeating recent titles: {', '.join(recent)}." if recent else ""
 
@@ -134,6 +162,16 @@ class LlmDemoGenerator:
             return (
                 f"Create an inventive remix/riff on this Logo program{title_hint}:\n\n"
                 f"```logo\n{riff_candidate.source}\n```\n\n"
+                "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
+                "symmetry, color palette, layering, pen size variation, or extra geometric twist."
+                f"{avoid_note}"
+            )
+
+        if example_seed is not None:
+            seed_title, seed_source = example_seed
+            return (
+                f'Create an inventive remix/riff on the classic Logo program "{seed_title}":\n\n'
+                f"```logo\n{seed_source}\n```\n\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
                 "symmetry, color palette, layering, pen size variation, or extra geometric twist."
                 f"{avoid_note}"
@@ -155,15 +193,21 @@ class LlmDemoGenerator:
         max_attempts: int = 3,
     ) -> DemoArtifact:
         riff_candidate: Submission | None = None
-        if self.storage is not None and (
-            riff is True
-            or (riff is None and random.random() < self.config.demo_riff_probability)
-        ):
-            riff_candidate = self.storage.pick_riff_candidate()
+        example_seed: tuple[str, str] | None = None
+        want_riff = riff is True or (
+            riff is None and random.random() < self.config.demo_riff_probability
+        )
+        if want_riff:
+            user_sub = self.storage.pick_riff_candidate() if self.storage is not None else None
+            examples = load_example_seeds()
+            if user_sub is not None and (not examples or random.random() < 0.5):
+                riff_candidate = user_sub
+            elif examples:
+                example_seed = random.choice(examples)
 
         messages: list[dict[str, str]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": self._build_user_prompt(riff_candidate)},
+            {"role": "user", "content": self._build_user_prompt(riff_candidate, example_seed)},
         ]
 
         last_error = "unknown failure"

@@ -1,0 +1,8 @@
+; Five Rose / Starfish (1997 Logo 15-Word Challenge - Golden Turtle Grand Prize)
+setpensize 1.5
+setpencolor "gold
+for [i 1 1800] [
+  if (modulo :i 180) = 1 [setpencolor pick [gold cyan hotpink aquamarine orange]]
+  fd 10
+  rt :i + 0.1
+]

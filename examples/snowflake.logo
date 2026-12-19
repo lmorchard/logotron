@@ -1,0 +1,24 @@
+; Koch Snowflake (FMSLogo Workshop / Logo 15-word gallery)
+setpensize 2
+setpencolor "deepskyblue
+
+to side :size :level
+  ifelse :level = 0 [
+    fd :size
+  ] [
+    side :size / 3 :level - 1
+    lt 60
+    side :size / 3 :level - 1
+    rt 120
+    side :size / 3 :level - 1
+    lt 60
+    side :size / 3 :level - 1
+  ]
+end
+
+pu setpos [-165 95] pd seth 90
+repeat 3 [
+  setpencolor pick [deepskyblue cyan aquamarine white]
+  side 330 4
+  rt 120
+]

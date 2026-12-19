@@ -1,0 +1,7 @@
+; Bullring Cubic Curve (1997 Logo 15-Word Challenge / Ian Stewart)
+setpensize 1.5
+for [i 0 1002] [
+  if (modulo :i 100) = 0 [setpencolor pick [cyan gold hotpink aquamarine coral]]
+  fd 8
+  seth (360 * (:i * :i * :i) / 1002)
+]

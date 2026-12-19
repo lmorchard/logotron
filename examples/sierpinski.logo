@@ -1,0 +1,24 @@
+; Sierpinski Triangle Gasket
+setpensize 1.5
+
+to sierpinski :size :depth
+  if :depth = 0 [
+    repeat 3 [fd :size rt 120]
+    stop
+  ]
+  setpencolor pick [hotpink cyan gold violet aquamarine]
+  sierpinski :size / 2 :depth - 1
+  fd :size / 2
+  sierpinski :size / 2 :depth - 1
+  bk :size / 2
+  rt 60
+  fd :size / 2
+  lt 60
+  sierpinski :size / 2 :depth - 1
+  lt 60
+  bk :size / 2
+  rt 60
+end
+
+pu setpos [-210 -180] pd seth 30
+sierpinski 420 5
