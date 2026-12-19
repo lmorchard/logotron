@@ -190,3 +190,20 @@ def test_resolve_stream_mode_auto_detects_websocket_vs_sse():
 
     bot_poll = Bot(Config(db_path=":memory:", stream_mode="poll"), storage=Storage(":memory:"), runner=FakeRunner(), client=WsClient())
     assert bot_poll._resolve_stream_mode() == "poll"
+
+
+def test_dismiss_405_disables_future_dismiss_calls():
+    class NoDismissClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.dismiss_calls = 0
+
+        def notifications_dismiss(self, nid):
+            self.dismiss_calls += 1
+            raise RuntimeError("('Mastodon API returned error', 405, 'Method Not Allowed', None)")
+
+    client = NoDismissClient()
+    bot = Bot(Config(db_path=":memory:"), storage=Storage(":memory:"), runner=FakeRunner(), client=client)
+    bot.handle_notification(_mention_notif(nid="n1", sid="s1"))
+    bot.handle_notification(_mention_notif(nid="n2", sid="s2"))
+    assert client.dismiss_calls == 1

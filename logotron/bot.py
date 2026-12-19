@@ -78,6 +78,7 @@ class Bot:
         )
         self._client = client
         self._stop_event = threading.Event()
+        self._dismiss_supported = True
 
     @property
     def client(self) -> Any:
@@ -275,10 +276,20 @@ class Bot:
         }
 
     def _safe_dismiss(self, notification_id: str) -> None:
+        if not self._dismiss_supported:
+            return
         try:
             self.client.notifications_dismiss(notification_id)
         except Exception as exc:  # noqa: BLE001 - dismissal must not fail a completed reply
-            self.logger.warning("Could not dismiss notification %s: %s", notification_id, exc)
+            msg = str(exc)
+            if "405" in msg or "404" in msg or "Method Not Allowed" in msg:
+                self._dismiss_supported = False
+                self.logger.info(
+                    "Server does not support notification dismissal (%s); using SQLite dedup only",
+                    msg,
+                )
+            else:
+                self.logger.warning("Could not dismiss notification %s: %s", notification_id, exc)
 
     def poll_notifications(self, *, dry_run: bool = False) -> list[dict[str, Any]]:
         self.logger.debug("Polling notifications...")

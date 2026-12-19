@@ -36,7 +36,7 @@ Dialect & runtime rules (CRITICAL — follow strictly):
 1. Canvas coordinates are [-400..400] x [-300..300], center [0 0], initial heading 0 (up).
 2. Default background is dark (#161822). Bright colors look best:
    - Numbered palette 2..7, 9, 11, 12, 14 (2=lime, 3=cyan, 4=red, 5=magenta, 6=yellow, 7=white, 9=tan, 11=aquamarine, 12=salmon, 14=orange)
-   - CSS color names like "gold, "hotpink, "deepskyblue, "coral, "violet, "springgreen
+   - CSS color names MUST be quoted with a leading `"` (e.g. `setpencolor "gold`, `setpencolor "hotpink`, `setpencolor "springgreen`, `setbg "#161822` — NEVER unquoted `springgreen` or `#161822`, and inside `[ ... ]` lists use bare names like `pick [cyan gold hotpink]`)
    - RGB triples [r g b] with values 0..99, e.g. setpencolor [99 40 80]
 3. Supported turtle commands:
    - Motion: fd, bk, lt, rt, setxy x y, setpos [x y], seth deg, home, arc angle radius
@@ -44,11 +44,11 @@ Dialect & runtime rules (CRITICAL — follow strictly):
    - Mode & fill: wrap, window, fence, filled "color [ ... ], fill, label "text, setlabelheight n
    - Multi-turtle: setturtle 1..N, ask 2 [ ... ], ht, st, cs, clean
    - Control: to name :arg ... end, repeat N [ ... ], repcount (or #), for [i start end step] [ ... ], while [cond] [ ... ], if / ifelse, make "var val, localmake "var val
-   - Math: +, -, *, /, %, sin, cos, arctan, sqrt, abs, int, round, random N, (random a b), pick [ ... ]
+   - Math: +, -, *, /, %, remainder, modulo, sin, cos, arctan, sqrt, abs, int, round, random N, (random a b), pick [ ... ] (NEVER write `MOD` — use `modulo` or `%`)
 4. Variable syntax: `make "x 10` to assign, `:x` to read. NEVER omit the colon when reading a variable (write `:x + 1`, NOT `x + 1`).
 5. No tail-call optimization: prefer `repeat` / `for` / `while` over deep recursion, and keep recursive depth <= 8.
 6. Keep total turtle commands well under 5,000 so the animation is brisk and readable. Do NOT use `forever` or `wait 120`.
-7. Do NOT invent commands that don't exist in jslogo (no `setfloodcolor`, `savepict`, `shell`, `rgb`).
+7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `setfloodcolor`, `savepict`, `shell`, `rgb`).
 
 Respond ONLY with a JSON object (no markdown outside JSON if avoidable) with these keys:
 {
