@@ -70,12 +70,13 @@ class Config:
     demo_interval_hours: float = 1.0
     demo_min_idle_hours: float = 0.5
     demo_riff_probability: float = 0.4
-    demo_candidates: int = 4
-    demo_min_judge_score: int = 5
+    demo_candidates: int = 8
+    demo_min_judge_score: int = 6
     judge_prompt_file: str = ""
-    min_coverage_ratio: float = 0.008
+    min_coverage_ratio: float = 0.012
     max_coverage_ratio: float = 0.90
-    min_bbox_ratio: float = 0.15
+    min_bbox_ratio: float = 0.25
+    max_bg_luminance: float = 0.28
     demo_visibility: str = "public"
     demo_tag_author: bool = False
 

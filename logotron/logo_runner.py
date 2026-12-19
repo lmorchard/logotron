@@ -44,6 +44,9 @@ def evaluate_pixel_gate(res: RenderResult, config: Config) -> tuple[bool, str]:
         return False, f"coverage too dense ({cov:.4f} > {config.max_coverage_ratio})"
     if bw < config.min_bbox_ratio and bh < config.min_bbox_ratio:
         return False, f"drawing too small (bbox {bw:.2f}x{bh:.2f})"
+    bg_lum = float(metrics.get("bg_luminance", 0.0))
+    if bg_lum > config.max_bg_luminance:
+        return False, f"light background rejected (luminance {bg_lum:.2f} > {config.max_bg_luminance})"
     return True, "ok"
 
 
@@ -59,6 +62,7 @@ class LogoRunner:
         *,
         work_dir: Path | None = None,
         seed: int | None = None,
+        hide_turtle: bool = False,
     ) -> RenderResult:
         output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -107,6 +111,8 @@ class LogoRunner:
             ]
             if seed is not None and seed > 0:
                 cmd.extend(["--seed", str(seed)])
+            if hide_turtle:
+                cmd.append("--hide-turtle")
 
             # Strip secrets (Mastodon & LLM keys) from renderer subprocess env.
             safe_env = {

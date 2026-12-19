@@ -34,6 +34,7 @@ function parseArgs(argv) {
     holdSeconds: 1.5,
     timeoutMs: 15000,
     seed: null,
+    hideTurtle: false,
     ffmpeg: 'ffmpeg',
     json: false,
   };
@@ -60,6 +61,7 @@ function parseArgs(argv) {
       case '--hold-seconds': args.holdSeconds = Number(next()); break;
       case '--timeout-ms': args.timeoutMs = Number(next()); break;
       case '--seed': args.seed = Number(next()); break;
+      case '--hide-turtle': args.hideTurtle = true; break;
       case '--ffmpeg': args.ffmpeg = next(); break;
       case '--json': args.json = true; break;
       default:
@@ -154,6 +156,7 @@ function createLogoSession(opts, seed) {
 
   const logo = new sandbox.LogoInterpreter(turtle, stream);
   logo.prng.seed(seed);
+  logo.colorAlias = (c) => String(c).replace(/^"+|"+$/g, '');
 
   // Register harmless no-ops for UCBLogo screen-mode commands
   const noop = () => {};
@@ -386,6 +389,7 @@ function computePixelMetrics(buf, bgRgb, width, height) {
 
   const bboxWidthRatio = maxX >= minX ? (maxX - minX + 1) / width : 0;
   const bboxHeightRatio = maxY >= minY ? (maxY - minY + 1) / height : 0;
+  const bgLuminance = (0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255;
   return {
     non_bg_pixels: nonBgPixels,
     non_bg_ratio: Number((nonBgPixels / Math.max(1, totalPixels)).toFixed(4)),
@@ -393,6 +397,7 @@ function computePixelMetrics(buf, bgRgb, width, height) {
     bbox_height_ratio: Number(bboxHeightRatio.toFixed(4)),
     edge_touch_ratio: Number((edgeNonBgPixels / Math.max(1, nonBgPixels)).toFixed(4)),
     unique_colors: colorBuckets.size,
+    bg_luminance: Number(bgLuminance.toFixed(4)),
   };
 }
 
@@ -419,7 +424,7 @@ async function renderPng(program, opts, seed) {
   const finalDrawingBuf = compositeFrame(session, opts, { showTurtle: false });
   const metrics = computePixelMetrics(finalDrawingBuf, session.getBgRgb(opts.bg), opts.width, opts.height);
   const isBlank = initialBuf.equals(finalDrawingBuf) || metrics.non_bg_pixels === 0;
-  const frameBuf = compositeFrame(session, opts, { showTurtle: true });
+  const frameBuf = compositeFrame(session, opts, { showTurtle: !opts.hideTurtle });
 
   const ffmpegArgs = [
     '-y',

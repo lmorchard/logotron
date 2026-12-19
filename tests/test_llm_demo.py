@@ -35,7 +35,7 @@ def test_llm_demo_retries_on_blank_and_syntax_error(tmp_path):
         def __init__(self):
             self.calls = []
 
-        def render(self, source, output_path, work_dir=None):
+        def render(self, source, output_path, work_dir=None, **kwargs):
             self.calls.append(source)
             if "badcmd" in source:
                 return RenderResult(ok=False, error="Don't know how to BADCMD")
@@ -82,7 +82,7 @@ def test_llm_demo_raises_after_max_attempts(tmp_path):
     )
 
     class AlwaysFailRunner:
-        def render(self, source, output_path, work_dir=None):
+        def render(self, source, output_path, work_dir=None, **kwargs):
             return RenderResult(ok=False, error="syntax error")
 
     gen = LlmDemoGenerator(cfg, AlwaysFailRunner(), Storage(":memory:"))
@@ -105,7 +105,7 @@ def test_llm_demo_falls_back_to_example_library_when_riffing(tmp_path):
     )
 
     class OkRunner:
-        def render(self, source, output_path, work_dir=None):
+        def render(self, source, output_path, work_dir=None, **kwargs):
             Path(output_path).write_bytes(b"good")
             return RenderResult(
                 ok=True,
@@ -167,6 +167,18 @@ def test_pixel_gate_rejects_sparse_dense_and_tiny():
     )
     assert evaluate_pixel_gate(tiny, cfg)[0] is False
 
+    light_bg = RenderResult(
+        ok=True,
+        blank=False,
+        metrics={
+            "non_bg_ratio": 0.08,
+            "bbox_width_ratio": 0.6,
+            "bbox_height_ratio": 0.6,
+            "bg_luminance": 0.92,
+        },
+    )
+    assert evaluate_pixel_gate(light_bg, cfg)[0] is False
+
 
 def test_png_tournament_vision_judge_replays_seed_and_keeps_artifacts(tmp_path):
     cfg = Config(
@@ -182,7 +194,7 @@ def test_png_tournament_vision_judge_replays_seed_and_keeps_artifacts(tmp_path):
         def __init__(self):
             self.calls = []
 
-        def render(self, source, output_path, *, work_dir=None, seed=None):
+        def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(b"fake-bytes")

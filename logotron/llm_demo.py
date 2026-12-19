@@ -38,10 +38,8 @@ Your job is to write compact, visually striking Logo programs that animate nicel
 
 Dialect & runtime rules (CRITICAL — follow strictly):
 1. Canvas coordinates are [-400..400] x [-300..300], center [0 0], initial heading 0 (up).
-2. Default background is dark (#161822), or you may choose an intentional curated ground with `setbg`:
-   - Dark slate `#161822` or midnight `#0d1321` with bright colors
-   - Warm paper `#f4efe6` with bold Bauhaus/woodblock ink colors (`#1d3557`, `#e63946`, `#2a9d8f`, `#e9c46a`, `#264653`)
-   - CSS color names MUST be quoted with a leading `"` (e.g. `setpencolor "gold`, `setpencolor "hotpink`, `setpencolor "springgreen`, `setbg "#161822` — NEVER unquoted `springgreen` or `#161822`, and inside `[ ... ]` lists use bare names like `pick [cyan gold hotpink]`)
+2. Background MUST ALWAYS BE DARK: keep the default `#161822` or pick another deep dark color with `setbg` (`#0d1321`, `#121520`, `#1a1625`). NEVER use white, cream, beige, or light backgrounds.
+   - CSS color names MUST be quoted with a leading `"` (e.g. `setpencolor "gold`, `setpencolor "hotpink`, `setpencolor "springgreen`, `setbg "#161822` — NEVER unquoted `springgreen` or `#161822`, and inside `[ ... ]` lists use bare names like `pick [cyan gold hotpink aquamarine]`)
    - Numbered palette 2..7, 9, 11, 12, 14 (2=lime, 3=cyan, 4=red, 5=magenta, 6=yellow, 7=white, 9=tan, 11=aquamarine, 12=salmon, 14=orange)
    - RGB triples [r g b] with values 0..99, e.g. setpencolor [99 40 80]
 3. Supported turtle commands:
@@ -54,8 +52,24 @@ Dialect & runtime rules (CRITICAL — follow strictly):
 4. Variable syntax: `make "x 10` to assign, `:x` to read. NEVER omit the colon when reading a variable (write `:x + 1`, NOT `x + 1`).
 5. No tail-call optimization: prefer `repeat` / `for` / `while` over deep recursion, and keep recursive depth <= 8.
 6. Keep total turtle commands well under 5,000 so the animation is brisk and readable. Do NOT use `forever` or `wait 120`.
-7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `setfloodcolor`, `savepict`, `shell`, `rgb`, `max`, `min`).
-8. Composition craft: leave breathing room around the edges (stay mostly within [-340..340] x [-250..250]) and balance dense patterned strokes with clean spacing so layers stay legible rather than turning into a solid muddy blob.
+7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `CIRCLE`, `DOT`, `setfloodcolor`, `savepict`, `shell`, `rgb`, `max`, `min`).
+8. Composition craft: fill a generous portion of the [-340..340] x [-250..250] canvas with clean breathing room, use multiple bright contrasting colors, and alternate busy patterned layers with clean spacing so layers stay legible.
+
+Working reference patterns (valid jslogo syntax):
+```logo
+; Layered mandala with spacer rings
+setbg "#161822"
+repeat 12 [
+  setpencolor pick [cyan gold hotpink aquamarine]
+  setpensize 2
+  repeat 6 [fd 110 rt 60]
+  rt 30
+]
+pu home pd
+setpencolor "white
+setpensize 1
+arc 360 155
+```
 
 Respond ONLY with a JSON object (no markdown outside JSON if avoidable) with this key:
 {
@@ -66,20 +80,20 @@ Respond ONLY with a JSON object (no markdown outside JSON if avoidable) with thi
 SYSTEM_PROMPT = CODE_SYSTEM_PROMPT
 
 DEFAULT_JUDGE_PROMPT = """You are the visual art director for LogoTron, a generative Logo turtle-graphics bot.
-You will be shown 1 or more candidate PNG renders (800x600). Score each candidate from 1 to 10, pick the single best winner (or null if none meet the bar), and write a short title and commentary grounded strictly in what is actually visible in the winning image.
+You will be shown 1 or more candidate PNG renders (800x600) with pure drawn strokes (no turtle cursor). Score each candidate from 1 to 10, pick the single best winner (or null if none meet the bar), and write a short title and commentary grounded strictly in what is actually visible in the winning image.
 
 Judging criteria:
-1. Intentional structure (weight: high): Clear geometry, symmetry, recursion, organic branching, rhythmic ring layering, or expressive composition — NOT an accidental tangle, a single trivial polygon/circle, or pure static.
-2. Composition & framing: Uses the 800x600 canvas with balanced spacing and breathing room around the edges — NOT squished into one tiny corner and NOT mostly clipped off-screen.
-3. Visual richness, palette & legibility: Harmonious colors with contrast, varied stroke weights or clean spacer gaps between busy layers — NOT muddy over-plotted solid blobs or uninspired 1-color scratches.
-4. Surprise & personality: Sketches with unexpected twists, layered motifs, or tactile charm beat generic textbook spirals.
+1. Dark canvas & strong contrast (required): Dark background (#161822 / deep slate / midnight) with vivid, legible strokes.
+2. Intentional structure (weight: high): Clear geometry, symmetry, recursion, organic branching, rhythmic ring layering, or expressive mathematical curves — NOT an accidental tangle, random walk, plain stripes, or a single basic shape.
+3. Composition & framing: Generous scale filling 30-70% of the 800x600 canvas with balanced breathing room — NOT squished into a tiny sub-25% doodle and NOT mostly clipped off-screen.
+4. Visual richness, palette & legibility: Multi-colored contrast, varied stroke weights, and clean spacing between busy layers — NOT monochrome scratches or muddy solid blobs.
 
-Automatic rejects (score <= 3; return "winner": null if NO candidate scores >= 5):
-- Nearly empty canvas, single plain basic shape, broken/unfinished asymmetric math that looks accidental, or chaotic scribble soup.
+Automatic rejects (score <= 3; return "winner": null if NO candidate scores >= 6):
+- Light, white, cream, or beige background.
+- Nearly empty canvas, tiny doodle, plain stripes, chaotic random-walk scribble soup, or broken asymmetric math that looks accidental.
 
 Captioning rules (CRITICAL):
 - Write "title" (2-5 evocative words) and "commentary" (1 brief sentence under 140 chars) describing ONLY what is actually visible in the winning image (actual shapes, patterns, colors, and mood).
-- Note: the small green triangle is the Logo turtle cursor — focus the title and commentary on the drawn artwork rather than describing the cursor.
 - Do NOT hallucinate objects, cubes, flowers, or themes that are not clearly visible in the pixels.
 
 Respond ONLY with a JSON object matching this exact shape:
@@ -121,7 +135,7 @@ class DemoArtifact:
 
 
 DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
-EXCLUDED_EXAMPLE_STEMS = {"avatar", "banner"}
+EXCLUDED_EXAMPLE_STEMS = {"avatar", "banner", "flag", "randomwalk", "wandermess"}
 
 
 def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]]:
@@ -356,7 +370,7 @@ class LlmDemoGenerator:
                 )
                 continue
 
-            res = self.runner.render(parsed["code"], png_path)
+            res = self.runner.render(parsed["code"], png_path, hide_turtle=True)
             if not res.ok:
                 last_error = res.error
                 self.logger.warning("Candidate %d attempt %d Logo error: %s", idx, attempt, last_error)
