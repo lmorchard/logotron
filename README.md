@@ -43,9 +43,12 @@ uv run logotron render examples/randomwalk.logo -o out/randomwalk.mp4
 # Simulate a full Mastodon mention (parsing, rendering, SQLite tracking, reply preview)
 uv run logotron simulate --text "@logotron #logo repeat 5 [ fd 120 rt 144 ]" --cw "Five-Point Star" -o out/star.mp4
 
-# Generate + render + verify an autonomous LLM demo (dry-run; add --post to publish)
-uv run logotron demo -o out/demo.mp4
+# Generate + render + judge a multi-candidate PNG tournament (dry-run; add --post to publish)
+uv run logotron demo --candidates 4 --keep-candidates out/trial --db :memory: -o out/demo.mp4
 uv run logotron demo --riff -o out/riff.mp4
+
+# Run just the VLM judge & post-render captioner standalone on any PNG renders
+uv run logotron judge out/trial/cand_*.png --vision-model google/gemini-2.5-flash --prompt my-rubric.txt
 
 # One-shot Mastodon poll (dry-run or live)
 uv run logotron poll --dry-run

@@ -5,7 +5,7 @@ import logging
 import os
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
@@ -21,8 +21,30 @@ class RenderResult:
     turtle_ops: int = 0
     frames: int = 0
     blank: bool = False
+    seed: int = 0
+    metrics: dict[str, float | int] = field(default_factory=dict)
     text_output: str = ""
     error: str = ""
+
+
+def evaluate_pixel_gate(res: RenderResult, config: Config) -> tuple[bool, str]:
+    if not res.ok:
+        return False, res.error or "render failed"
+    if res.blank:
+        return False, "blank canvas"
+    metrics = res.metrics or {}
+    if not metrics:
+        return True, "ok"
+    cov = float(metrics.get("non_bg_ratio", 0.0))
+    bw = float(metrics.get("bbox_width_ratio", 0.0))
+    bh = float(metrics.get("bbox_height_ratio", 0.0))
+    if cov < config.min_coverage_ratio:
+        return False, f"coverage too sparse ({cov:.4f} < {config.min_coverage_ratio})"
+    if cov > config.max_coverage_ratio:
+        return False, f"coverage too dense ({cov:.4f} > {config.max_coverage_ratio})"
+    if bw < config.min_bbox_ratio and bh < config.min_bbox_ratio:
+        return False, f"drawing too small (bbox {bw:.2f}x{bh:.2f})"
+    return True, "ok"
 
 
 class LogoRunner:
@@ -36,6 +58,7 @@ class LogoRunner:
         output_path: Path,
         *,
         work_dir: Path | None = None,
+        seed: int | None = None,
     ) -> RenderResult:
         output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +105,8 @@ class LogoRunner:
                 self.config.ffmpeg_bin,
                 "--json",
             ]
+            if seed is not None and seed > 0:
+                cmd.extend(["--seed", str(seed)])
 
             # Strip secrets (Mastodon & LLM keys) from renderer subprocess env.
             safe_env = {
@@ -129,6 +154,8 @@ class LogoRunner:
                 turtle_ops=int(meta.get("turtle_ops", 0)),
                 frames=int(meta.get("frames", 0)),
                 blank=bool(meta.get("blank", False)),
+                seed=int(meta.get("seed", 0)),
+                metrics=dict(meta.get("metrics") or {}),
                 text_output=str(meta.get("text_output", "")),
             )
 

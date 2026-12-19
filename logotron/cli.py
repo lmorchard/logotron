@@ -130,7 +130,9 @@ def _cmd_simulate(args: argparse.Namespace, config: Config) -> int:
 
 
 def _cmd_demo(args: argparse.Namespace, config: Config) -> int:
-    storage = Storage(config.db_path)
+    if args.vision_model:
+        config.vision_model = args.vision_model
+    storage = Storage(args.db or config.db_path)
     bot = Bot(config, storage=storage)
     riff_arg: bool | None = True if args.riff else (False if args.original else None)
     output_path = Path(args.output) if args.output else Path("out/demo.mp4")
@@ -138,8 +140,34 @@ def _cmd_demo(args: argparse.Namespace, config: Config) -> int:
         riff=riff_arg,
         post=args.post,
         output_path=output_path,
+        candidates=args.candidates,
+        keep_candidates_dir=Path(args.keep_candidates) if args.keep_candidates else None,
+        judge_prompt_path=Path(args.judge_prompt) if args.judge_prompt else None,
     )
     print(json.dumps(res, indent=2))
+    return 0
+
+
+def _cmd_judge(args: argparse.Namespace, config: Config) -> int:
+    from .llm_demo import LlmDemoGenerator, load_judge_prompt
+
+    if args.vision_model:
+        config.vision_model = args.vision_model
+    gen = LlmDemoGenerator(config, LogoRunner(config))
+    prompt = load_judge_prompt(config, override_path=Path(args.prompt) if args.prompt else None)
+    items = [(Path(p), Path(p).name) for p in args.images]
+    verdict = gen.judge_images(items, judge_prompt=prompt)
+    out = {
+        "winner": verdict["winner"],
+        "winner_file": str(items[verdict["winner"] - 1][0]) if verdict["winner"] else None,
+        "title": verdict["title"],
+        "commentary": verdict["commentary"],
+        "scores": [
+            {"candidate": idx, "file": str(items[idx - 1][0]), "score": sc, "reason": rsn}
+            for idx, (sc, rsn) in sorted(verdict["scores"].items())
+        ],
+    }
+    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -279,7 +307,17 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--riff", action="store_true", help="Force riffing on a saved submission")
     mode.add_argument("--original", action="store_true", help="Force an original sketch")
     p_demo.add_argument("--post", action="store_true", help="Actually post the demo to Mastodon")
-    p_demo.add_argument("-o", "--output", help="Output MP4 path (default: out/demo.mp4)")
+    p_demo.add_argument("--candidates", type=int, help="Number of PNG tournament candidates")
+    p_demo.add_argument("--keep-candidates", help="Directory to save candidate .logo/.png + tournament.json")
+    p_demo.add_argument("--vision-model", help="Override LOGOTRON_VISION_MODEL")
+    p_demo.add_argument("--judge-prompt", help="Path to custom judge rubric prompt file")
+    p_demo.add_argument("--db", help="Override SQLite path (e.g. ':memory:')")
+    p_demo.add_argument("-o", "--output", help="Output MP4/PNG path (default: out/demo.mp4)")
+
+    p_judge = sub.add_parser("judge", help="Run the VLM judge/captioner standalone on PNG files")
+    p_judge.add_argument("images", nargs="+", help="Candidate PNG file path(s)")
+    p_judge.add_argument("--prompt", help="Path to custom judge rubric prompt file")
+    p_judge.add_argument("--vision-model", help="Override LOGOTRON_VISION_MODEL")
 
     p_poll = sub.add_parser("poll", help="Poll Mastodon notifications once")
     p_poll.add_argument("--dry-run", action="store_true", help="Do not post replies or dismiss")
@@ -304,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_simulate(args, config)
     if args.command == "demo":
         return _cmd_demo(args, config)
+    if args.command == "judge":
+        return _cmd_judge(args, config)
     if args.command == "poll":
         return _cmd_poll(args, config)
     if args.command == "run":

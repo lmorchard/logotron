@@ -63,7 +63,12 @@ def test_llm_demo_retries_on_blank_and_syntax_error(tmp_path):
     gen = LlmDemoGenerator(cfg, SequenceRunner(), db)
     gen._chat_completion = lambda messages: next(responses)  # type: ignore[method-assign]
 
-    artifact = gen.generate_and_render(tmp_path / "demo.mp4", riff=False, max_attempts=3)
+    artifact = gen.generate_and_render(
+        tmp_path / "demo.mp4",
+        riff=False,
+        max_attempts=3,
+        candidates=1,
+    )
     assert artifact.title == "Spiral"
     assert artifact.render_result.ok
     assert not artifact.render_result.blank
@@ -120,6 +125,132 @@ def test_llm_demo_falls_back_to_example_library_when_riffing(tmp_path):
     gen = LlmDemoGenerator(cfg, OkRunner(), Storage(":memory:"))
     gen._chat_completion = fake_chat  # type: ignore[method-assign]
 
-    artifact = gen.generate_and_render(tmp_path / "riff.mp4", riff=True)
+    artifact = gen.generate_and_render(tmp_path / "riff.mp4", riff=True, candidates=1)
     assert artifact.riff_of is None
     assert "remix/riff" in seen_prompts[0]
+
+
+def test_pixel_gate_rejects_sparse_dense_and_tiny():
+    from logotron.logo_runner import evaluate_pixel_gate
+
+    cfg = Config(db_path=":memory:")
+    ok_res = RenderResult(
+        ok=True,
+        blank=False,
+        metrics={
+            "non_bg_ratio": 0.08,
+            "bbox_width_ratio": 0.6,
+            "bbox_height_ratio": 0.6,
+            "unique_colors": 4,
+        },
+    )
+    assert evaluate_pixel_gate(ok_res, cfg)[0] is True
+
+    sparse = RenderResult(
+        ok=True,
+        blank=False,
+        metrics={"non_bg_ratio": 0.001, "bbox_width_ratio": 0.5, "bbox_height_ratio": 0.5},
+    )
+    assert evaluate_pixel_gate(sparse, cfg)[0] is False
+
+    dense = RenderResult(
+        ok=True,
+        blank=False,
+        metrics={"non_bg_ratio": 0.96, "bbox_width_ratio": 0.9, "bbox_height_ratio": 0.9},
+    )
+    assert evaluate_pixel_gate(dense, cfg)[0] is False
+
+    tiny = RenderResult(
+        ok=True,
+        blank=False,
+        metrics={"non_bg_ratio": 0.02, "bbox_width_ratio": 0.08, "bbox_height_ratio": 0.08},
+    )
+    assert evaluate_pixel_gate(tiny, cfg)[0] is False
+
+
+def test_png_tournament_vision_judge_replays_seed_and_keeps_artifacts(tmp_path):
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="text-model",
+        vision_model="vision-model",
+        demo_candidates=3,
+        demo_min_judge_score=5,
+    )
+
+    class TournamentRunner:
+        def __init__(self):
+            self.calls = []
+
+        def render(self, source, output_path, *, work_dir=None, seed=None):
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"fake-bytes")
+            self.calls.append((source, out.suffix, seed))
+            if "tiny" in source:
+                return RenderResult(
+                    ok=True,
+                    video_path=out,
+                    blank=False,
+                    seed=101,
+                    turtle_ops=5,
+                    metrics={"non_bg_ratio": 0.001, "bbox_width_ratio": 0.05, "bbox_height_ratio": 0.05},
+                )
+            used_seed = seed or (202 if "spiral" in source else 303)
+            return RenderResult(
+                ok=True,
+                video_path=out,
+                blank=False,
+                seed=used_seed,
+                frames=90,
+                duration_seconds=3.0,
+                turtle_ops=120,
+                metrics={"non_bg_ratio": 0.12, "bbox_width_ratio": 0.6, "bbox_height_ratio": 0.6, "unique_colors": 5},
+            )
+
+    code_responses = iter(
+        [
+            '{"code": "tiny fd 2"}',
+            '{"code": "repeat 36 [fd 80 rt 10] ; spiral"}',
+            '{"code": "repeat 6 [fd 100 rt 60] ; hex"}',
+        ]
+    )
+
+    seen_models = []
+
+    def fake_chat(messages, *, model=None, temperature=0.9):
+        seen_models.append(model or cfg.llm_model)
+        if model == "vision-model":
+            # Only 2 survivors (tiny was dropped by pixel gate)
+            image_parts = [p for p in messages[0]["content"] if p.get("type") == "image_url"]
+            assert len(image_parts) == 2
+            return (
+                '{"scores": [{"candidate": 1, "score": 8, "reason": "Great spiral"}, '
+                '{"candidate": 2, "score": 4, "reason": "Plain hex"}], '
+                '"winner": 1, "title": "Glowing Vortex", "commentary": "A bright spiral unfolds across the canvas."}'
+            )
+        return next(code_responses)
+
+    runner = TournamentRunner()
+    gen = LlmDemoGenerator(cfg, runner, Storage(":memory:"))
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    keep_dir = tmp_path / "candidates"
+    out_mp4 = tmp_path / "winner.mp4"
+    artifact = gen.generate_and_render(
+        out_mp4,
+        riff=False,
+        keep_candidates_dir=keep_dir,
+    )
+
+    assert artifact.title == "Glowing Vortex"
+    assert artifact.commentary == "A bright spiral unfolds across the canvas."
+    assert artifact.judge_score == 8
+    assert "spiral" in artifact.source
+    # Final MP4 replay used exact seed=202 from winning PNG
+    assert runner.calls[-1][1] == ".mp4"
+    assert runner.calls[-1][2] == 202
+    assert "vision-model" in seen_models
+    assert (keep_dir / "tournament.json").is_file()
+    assert (keep_dir / "cand_02.png").is_file()
+    assert (keep_dir / "cand_02.logo").is_file()

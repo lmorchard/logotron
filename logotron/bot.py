@@ -366,14 +366,25 @@ class Bot:
         riff: bool | None = None,
         post: bool = True,
         output_path: Path | None = None,
+        candidates: int | None = None,
+        keep_candidates_dir: Path | None = None,
+        judge_prompt_path: Path | None = None,
     ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if candidates is not None:
+            extra["candidates"] = candidates
+        if keep_candidates_dir is not None:
+            extra["keep_candidates_dir"] = keep_candidates_dir
+        if judge_prompt_path is not None:
+            extra["judge_prompt_path"] = judge_prompt_path
+
         if output_path is not None:
-            artifact = self.demo_generator.generate_and_render(output_path, riff=riff)
+            artifact = self.demo_generator.generate_and_render(output_path, riff=riff, **extra)
             return self._publish_demo(artifact, post=post)
 
         with tempfile.TemporaryDirectory(prefix="logotron-demo-") as td:
             video_path = Path(td) / "demo.mp4"
-            artifact = self.demo_generator.generate_and_render(video_path, riff=riff)
+            artifact = self.demo_generator.generate_and_render(video_path, riff=riff, **extra)
             return self._publish_demo(artifact, post=post)
 
     def _publish_demo(self, artifact: DemoArtifact, *, post: bool) -> dict[str, Any]:
@@ -413,6 +424,9 @@ class Bot:
             "video_path": str(artifact.render_result.video_path),
             "duration_seconds": artifact.render_result.duration_seconds,
             "turtle_ops": artifact.render_result.turtle_ops,
+            "judge_score": artifact.judge_score,
+            "judge_reason": artifact.judge_reason,
+            "candidates": artifact.candidates_summary,
         }
 
     def should_post_scheduled_demo(self, now: datetime | None = None) -> bool:

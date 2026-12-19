@@ -64,11 +64,18 @@ class Config:
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    vision_model: str = ""
     llm_timeout_sec: int = 60
     demo_enabled: bool = False
     demo_interval_hours: float = 1.0
     demo_min_idle_hours: float = 0.5
     demo_riff_probability: float = 0.4
+    demo_candidates: int = 4
+    demo_min_judge_score: int = 5
+    judge_prompt_file: str = ""
+    min_coverage_ratio: float = 0.008
+    max_coverage_ratio: float = 0.90
+    min_bbox_ratio: float = 0.15
     demo_visibility: str = "public"
     demo_tag_author: bool = False
 

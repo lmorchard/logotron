@@ -33,6 +33,7 @@ function parseArgs(argv) {
     maxWaitSeconds: 3.0,
     holdSeconds: 1.5,
     timeoutMs: 15000,
+    seed: null,
     ffmpeg: 'ffmpeg',
     json: false,
   };
@@ -58,6 +59,7 @@ function parseArgs(argv) {
       case '--max-wait-seconds': args.maxWaitSeconds = Number(next()); break;
       case '--hold-seconds': args.holdSeconds = Number(next()); break;
       case '--timeout-ms': args.timeoutMs = Number(next()); break;
+      case '--seed': args.seed = Number(next()); break;
       case '--ffmpeg': args.ffmpeg = next(); break;
       case '--json': args.json = true; break;
       default:
@@ -349,6 +351,51 @@ function writeFrame(stream, buf) {
   });
 }
 
+function computePixelMetrics(buf, bgRgb, width, height) {
+  const [br, bg, bb] = bgRgb;
+  const totalPixels = width * height;
+  let nonBgPixels = 0;
+  let edgeNonBgPixels = 0;
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+  const colorBuckets = new Set();
+
+  for (let y = 0; y < height; y++) {
+    const isEdgeY = y < 2 || y >= height - 2;
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const r = buf[idx];
+      const g = buf[idx + 1];
+      const b = buf[idx + 2];
+      const diff = Math.abs(r - br) + Math.abs(g - bg) + Math.abs(b - bb);
+      if (diff > 18) {
+        nonBgPixels++;
+        if (isEdgeY || x < 2 || x >= width - 2) {
+          edgeNonBgPixels++;
+        }
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        colorBuckets.add(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+      }
+    }
+  }
+
+  const bboxWidthRatio = maxX >= minX ? (maxX - minX + 1) / width : 0;
+  const bboxHeightRatio = maxY >= minY ? (maxY - minY + 1) / height : 0;
+  return {
+    non_bg_pixels: nonBgPixels,
+    non_bg_ratio: Number((nonBgPixels / Math.max(1, totalPixels)).toFixed(4)),
+    bbox_width_ratio: Number(bboxWidthRatio.toFixed(4)),
+    bbox_height_ratio: Number(bboxHeightRatio.toFixed(4)),
+    edge_touch_ratio: Number((edgeNonBgPixels / Math.max(1, nonBgPixels)).toFixed(4)),
+    unique_colors: colorBuckets.size,
+  };
+}
+
 async function runDryPass(program, opts, seed) {
   const drySession = createLogoSession(opts, seed);
   const dryStats = instrumentSession(drySession, opts, {});
@@ -357,8 +404,9 @@ async function runDryPass(program, opts, seed) {
   const totalOps = dryStats.getTurtleOps();
   const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
   const finalDrawingBuf = compositeFrame(drySession, opts, { showTurtle: false });
-  const isBlank = initialBuf.equals(finalDrawingBuf);
-  return { totalOps, isBlank };
+  const metrics = computePixelMetrics(finalDrawingBuf, drySession.getBgRgb(opts.bg), opts.width, opts.height);
+  const isBlank = initialBuf.equals(finalDrawingBuf) || metrics.non_bg_pixels === 0;
+  return { totalOps, isBlank, metrics };
 }
 
 async function renderPng(program, opts, seed) {
@@ -369,7 +417,8 @@ async function renderPng(program, opts, seed) {
   const totalOps = stats.getTurtleOps();
   const initialBuf = compositeFrame(createLogoSession(opts, seed), opts, { showTurtle: false });
   const finalDrawingBuf = compositeFrame(session, opts, { showTurtle: false });
-  const isBlank = initialBuf.equals(finalDrawingBuf);
+  const metrics = computePixelMetrics(finalDrawingBuf, session.getBgRgb(opts.bg), opts.width, opts.height);
+  const isBlank = initialBuf.equals(finalDrawingBuf) || metrics.non_bg_pixels === 0;
   const frameBuf = compositeFrame(session, opts, { showTurtle: true });
 
   const ffmpegArgs = [
@@ -413,18 +462,22 @@ async function renderPng(program, opts, seed) {
     frames: 1,
     duration_seconds: 0,
     blank: isBlank,
+    seed,
+    metrics,
     text_output: session.textOutput.join(''),
   };
 }
 
 async function runProgram(program, opts) {
-  const seed = Math.floor(Math.random() * 0x7fffffff) || 1;
+  const seed = Number.isInteger(opts.seed) && opts.seed > 0
+    ? opts.seed
+    : (Math.floor(Math.random() * 0x7fffffff) || 1);
   if (opts.output.toLowerCase().endsWith('.png')) {
     return renderPng(program, opts, seed);
   }
 
   // --- Pass 1: dry-run for validation + op count ---
-  const { totalOps, isBlank } = await runDryPass(program, opts, seed);
+  const { totalOps, isBlank, metrics } = await runDryPass(program, opts, seed);
   const stride = Math.max(1, Math.ceil(totalOps / Math.max(1, opts.maxDrawFrames)));
 
   // --- Pass 2: render & pipe raw RGBA frames directly to ffmpeg ---
@@ -545,6 +598,8 @@ async function runProgram(program, opts) {
     frames: framesWritten,
     duration_seconds: Number((framesWritten / opts.fps).toFixed(2)),
     blank: isBlank,
+    seed,
+    metrics,
     text_output: renderSession.textOutput.join(''),
   };
 }

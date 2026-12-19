@@ -1,42 +1,48 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import random
 import re
-from dataclasses import dataclass
+import shutil
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from .config import Config
-from .logo_runner import LogoRunner, RenderResult
+from .logo_runner import LogoRunner, RenderResult, evaluate_pixel_gate
 from .parser import sanitize_title
 from .storage import Storage, Submission
 
 THEME_SEEDS = [
-    "spirograph / hypotrochoid curves with shifting neon palette",
-    "layered mandala of rotated polygons and stars",
+    "spirograph / hypotrochoid curves with shifting palette",
+    "layered mandala of rotated polygons and stars with clean spacer rings",
     "recursive branching tree or botanical fern (bounded depth <= 7)",
     "geometric moire interference lines from concentric rotations",
     "retro arcade wireframe tunnel or perspective grid",
     "phyllotaxis / golden-angle sunflower dot & petal pattern",
     "tessellated isometric cubes or Truchet-like tiles",
-    "multi-turtle synchronized geometric dance (using setturtle 1..4)",
+    "multi-turtle synchronized geometric dance or colonies (using setturtle 1..5)",
     "filled stained-glass mosaic using filled [ ... ] polygons",
-    "kaleidoscope starburst with varying pen sizes and arcs",
-    "orbital Lissajous-inspired planetary loops",
+    "kaleidoscope starburst with alternating busy rings and plain spacer rings",
+    "orbital Lissajous-inspired harmonic loops",
     "calligraphic spiral constellation with small labels or stars",
 ]
 
-SYSTEM_PROMPT = """You are LogoTron, a creative Mastodon turtle-graphics bot running jslogo (a UCBLogo subset).
-Your job is to write compact, visually striking Logo programs that animate nicely on an 800x600 dark canvas (#161822).
+CODE_SYSTEM_PROMPT = """You are LogoTron, a creative turtle-graphics programmer running jslogo (a UCBLogo subset).
+Your job is to write compact, visually striking Logo programs that animate nicely on an 800x600 canvas.
 
 Dialect & runtime rules (CRITICAL — follow strictly):
 1. Canvas coordinates are [-400..400] x [-300..300], center [0 0], initial heading 0 (up).
-2. Default background is dark (#161822). Bright colors look best:
-   - Numbered palette 2..7, 9, 11, 12, 14 (2=lime, 3=cyan, 4=red, 5=magenta, 6=yellow, 7=white, 9=tan, 11=aquamarine, 12=salmon, 14=orange)
+2. Default background is dark (#161822), or you may choose an intentional curated ground with `setbg`:
+   - Dark slate `#161822` or midnight `#0d1321` with bright colors
+   - Warm paper `#f4efe6` with bold Bauhaus/woodblock ink colors (`#1d3557`, `#e63946`, `#2a9d8f`, `#e9c46a`, `#264653`)
    - CSS color names MUST be quoted with a leading `"` (e.g. `setpencolor "gold`, `setpencolor "hotpink`, `setpencolor "springgreen`, `setbg "#161822` — NEVER unquoted `springgreen` or `#161822`, and inside `[ ... ]` lists use bare names like `pick [cyan gold hotpink]`)
+   - Numbered palette 2..7, 9, 11, 12, 14 (2=lime, 3=cyan, 4=red, 5=magenta, 6=yellow, 7=white, 9=tan, 11=aquamarine, 12=salmon, 14=orange)
    - RGB triples [r g b] with values 0..99, e.g. setpencolor [99 40 80]
 3. Supported turtle commands:
    - Motion: fd, bk, lt, rt, setxy x y, setpos [x y], seth deg, home, arc angle radius
@@ -48,14 +54,58 @@ Dialect & runtime rules (CRITICAL — follow strictly):
 4. Variable syntax: `make "x 10` to assign, `:x` to read. NEVER omit the colon when reading a variable (write `:x + 1`, NOT `x + 1`).
 5. No tail-call optimization: prefer `repeat` / `for` / `while` over deep recursion, and keep recursive depth <= 8.
 6. Keep total turtle commands well under 5,000 so the animation is brisk and readable. Do NOT use `forever` or `wait 120`.
-7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `setfloodcolor`, `savepict`, `shell`, `rgb`).
+7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `setfloodcolor`, `savepict`, `shell`, `rgb`, `max`, `min`).
+8. Composition craft: leave breathing room around the edges (stay mostly within [-340..340] x [-250..250]) and balance dense patterned strokes with clean spacing so layers stay legible rather than turning into a solid muddy blob.
 
-Respond ONLY with a JSON object (no markdown outside JSON if avoidable) with these keys:
+Respond ONLY with a JSON object (no markdown outside JSON if avoidable) with this key:
 {
-  "title": "Short 2-5 word title",
-  "commentary": "One brief, playful sentence describing the sketch (under 140 chars)",
   "code": "Full runnable Logo program with newlines"
 }"""
+
+# Backwards-compatible alias
+SYSTEM_PROMPT = CODE_SYSTEM_PROMPT
+
+DEFAULT_JUDGE_PROMPT = """You are the visual art director for LogoTron, a generative Logo turtle-graphics bot.
+You will be shown 1 or more candidate PNG renders (800x600). Score each candidate from 1 to 10, pick the single best winner (or null if none meet the bar), and write a short title and commentary grounded strictly in what is actually visible in the winning image.
+
+Judging criteria:
+1. Intentional structure (weight: high): Clear geometry, symmetry, recursion, organic branching, rhythmic ring layering, or expressive composition — NOT an accidental tangle, a single trivial polygon/circle, or pure static.
+2. Composition & framing: Uses the 800x600 canvas with balanced spacing and breathing room around the edges — NOT squished into one tiny corner and NOT mostly clipped off-screen.
+3. Visual richness, palette & legibility: Harmonious colors with contrast, varied stroke weights or clean spacer gaps between busy layers — NOT muddy over-plotted solid blobs or uninspired 1-color scratches.
+4. Surprise & personality: Sketches with unexpected twists, layered motifs, or tactile charm beat generic textbook spirals.
+
+Automatic rejects (score <= 3; return "winner": null if NO candidate scores >= 5):
+- Nearly empty canvas, single plain basic shape, broken/unfinished asymmetric math that looks accidental, or chaotic scribble soup.
+
+Captioning rules (CRITICAL):
+- Write "title" (2-5 evocative words) and "commentary" (1 brief sentence under 140 chars) describing ONLY what is actually visible in the winning image (actual shapes, patterns, colors, and mood).
+- Note: the small green triangle is the Logo turtle cursor — focus the title and commentary on the drawn artwork rather than describing the cursor.
+- Do NOT hallucinate objects, cubes, flowers, or themes that are not clearly visible in the pixels.
+
+Respond ONLY with a JSON object matching this exact shape:
+{
+  "scores": [
+    {"candidate": 1, "score": 7, "reason": "Crisp 7-fold radial symmetry with good contrast"}
+  ],
+  "winner": 1,
+  "title": "Short Visual Title",
+  "commentary": "One brief sentence describing what is actually visible in the winning sketch."
+}"""
+
+
+@dataclass
+class CandidateResult:
+    index: int
+    mode: str
+    seed_label: str
+    source: str
+    render_result: RenderResult
+    passed_gate: bool
+    gate_reason: str
+    png_path: Path | None = None
+    riff_of: Submission | None = None
+    judge_score: int | None = None
+    judge_reason: str = ""
 
 
 @dataclass
@@ -65,6 +115,9 @@ class DemoArtifact:
     source: str
     render_result: RenderResult
     riff_of: Submission | None = None
+    judge_score: int | None = None
+    judge_reason: str = ""
+    candidates_summary: list[dict[str, Any]] = field(default_factory=list)
 
 
 DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
@@ -91,9 +144,18 @@ def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]
     return seeds
 
 
-def _parse_llm_json(text: str) -> dict[str, str]:
+def load_judge_prompt(config: Config, override_path: Path | None = None) -> str:
+    if override_path is not None:
+        return override_path.read_text(encoding="utf-8").strip()
+    if config.judge_prompt_file:
+        p = Path(config.judge_prompt_file)
+        if p.is_file():
+            return p.read_text(encoding="utf-8").strip()
+    return DEFAULT_JUDGE_PROMPT
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
     raw = text.strip()
-    # Strip outer markdown code fence if the model wrapped JSON in ```json ... ```
     fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", raw, re.DOTALL)
     if fence:
         raw = fence.group(1)
@@ -103,13 +165,34 @@ def _parse_llm_json(text: str) -> dict[str, str]:
         if brace_start != -1 and brace_end > brace_start:
             raw = raw[brace_start : brace_end + 1]
     data = json.loads(raw, strict=False)
-    if not isinstance(data, dict) or not data.get("code"):
+    if not isinstance(data, dict):
+        raise TypeError("Expected JSON object")
+    return data
+
+
+def _parse_llm_json(text: str) -> dict[str, str]:
+    data = _extract_json_object(text)
+    if not data.get("code"):
         raise ValueError("JSON response missing required 'code' field")
     return {
-        "title": sanitize_title(str(data.get("title") or "Turtle Sketch")),
+        "title": sanitize_title(str(data.get("title") or "")),
         "commentary": str(data.get("commentary") or "").strip(),
         "code": str(data["code"]).strip(),
     }
+
+
+def _heuristic_score(res: RenderResult) -> float:
+    m = res.metrics or {}
+    cov = float(m.get("non_bg_ratio", 0.05))
+    bw = float(m.get("bbox_width_ratio", 0.5))
+    bh = float(m.get("bbox_height_ratio", 0.5))
+    colors = int(m.get("unique_colors", 1))
+    edge = float(m.get("edge_touch_ratio", 0.0))
+    cov_score = max(0.0, 1.0 - abs(cov - 0.14) / 0.35)
+    bbox_score = min(1.0, (bw + bh) / 1.4)
+    color_score = min(1.0, colors / 6.0)
+    edge_penalty = min(0.5, edge * 2.0)
+    return cov_score + bbox_score + color_score - edge_penalty
 
 
 class LlmDemoGenerator:
@@ -125,8 +208,15 @@ class LlmDemoGenerator:
         self.storage = storage
         self.logger = logger or logging.getLogger("logotron.llm")
 
-    def _chat_completion(self, messages: list[dict[str, str]]) -> str:
-        if not self.config.llm_configured:
+    def _chat_completion(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.9,
+    ) -> str:
+        chosen_model = model or self.config.llm_model
+        if not self.config.llm_base_url or not chosen_model:
             raise RuntimeError(
                 "LLM not configured (set LOGOTRON_LLM_BASE_URL and LOGOTRON_LLM_MODEL)"
             )
@@ -136,9 +226,9 @@ class LlmDemoGenerator:
             headers["Authorization"] = f"Bearer {self.config.llm_api_key}"
 
         payload = {
-            "model": self.config.llm_model,
+            "model": chosen_model,
             "messages": messages,
-            "temperature": 0.9,
+            "temperature": temperature,
         }
         with httpx.Client(timeout=self.config.llm_timeout_sec) as client:
             resp = client.post(url, headers=headers, json=payload)
@@ -149,22 +239,48 @@ class LlmDemoGenerator:
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(f"Unexpected LLM response shape: {body}") from exc
 
-    def _build_user_prompt(
+    def _pick_seed(
         self,
-        riff_candidate: Submission | None,
-        example_seed: tuple[str, str] | None = None,
-    ) -> str:
-        recent = self.storage.recent_post_titles(8) if self.storage else []
-        avoid_note = f"\nAvoid repeating recent titles: {', '.join(recent)}." if recent else ""
+        *,
+        riff: bool | None,
+        used_themes: set[str],
+        used_examples: set[str],
+    ) -> tuple[str, str, Submission | None, tuple[str, str] | None, str | None]:
+        want_riff = riff is True or (
+            riff is None and random.random() < self.config.demo_riff_probability
+        )
+        if want_riff:
+            user_sub = self.storage.pick_riff_candidate() if self.storage is not None else None
+            examples = load_example_seeds()
+            fresh_examples = [ex for ex in examples if ex[0] not in used_examples]
+            pool_examples = fresh_examples or examples
+            if user_sub is not None and (not pool_examples or random.random() < 0.45):
+                return ("riff_user", user_sub.title or user_sub.acct, user_sub, None, None)
+            if pool_examples:
+                ex = random.choice(pool_examples)
+                used_examples.add(ex[0])
+                return ("riff_example", ex[0], None, ex, None)
 
+        fresh_themes = [t for t in THEME_SEEDS if t not in used_themes]
+        theme = random.choice(fresh_themes or THEME_SEEDS)
+        used_themes.add(theme)
+        return ("original", theme, None, None, theme)
+
+    def _build_code_prompt(
+        self,
+        *,
+        riff_candidate: Submission | None = None,
+        example_seed: tuple[str, str] | None = None,
+        theme: str | None = None,
+    ) -> str:
         if riff_candidate is not None:
             title_hint = f' titled "{riff_candidate.title}"' if riff_candidate.title else ""
             return (
                 f"Create an inventive remix/riff on this Logo program{title_hint}:\n\n"
                 f"```logo\n{riff_candidate.source}\n```\n\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette, layering, pen size variation, or extra geometric twist."
-                f"{avoid_note}"
+                "symmetry, color palette or canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                'Reply ONLY with JSON: {"code": "..."}'
             )
 
         if example_seed is not None:
@@ -173,48 +289,51 @@ class LlmDemoGenerator:
                 f'Create an inventive remix/riff on the classic Logo program "{seed_title}":\n\n'
                 f"```logo\n{seed_source}\n```\n\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette, layering, pen size variation, or extra geometric twist."
-                f"{avoid_note}"
+                "symmetry, color palette or canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                'Reply ONLY with JSON: {"code": "..."}'
             )
 
-        theme = random.choice(THEME_SEEDS)
+        chosen_theme = theme or random.choice(THEME_SEEDS)
         return (
-            f"Compose an original, visually compelling Logo turtle drawing inspired by: {theme}.\n"
-            "Make sure the drawing fits comfortably inside the 800x600 viewport and uses "
-            "lively colors against the dark #161822 background."
-            f"{avoid_note}"
+            f"Compose an original, visually compelling Logo turtle drawing inspired by: {chosen_theme}.\n"
+            "Make sure the drawing fits comfortably inside the 800x600 viewport with clean breathing room.\n"
+            'Reply ONLY with JSON: {"code": "..."}'
         )
 
-    def generate_and_render(
+    def _generate_one_candidate(
         self,
-        output_path: Path,
+        idx: int,
+        png_path: Path,
         *,
-        riff: bool | None = None,
-        max_attempts: int = 3,
-    ) -> DemoArtifact:
-        riff_candidate: Submission | None = None
-        example_seed: tuple[str, str] | None = None
-        want_riff = riff is True or (
-            riff is None and random.random() < self.config.demo_riff_probability
+        riff: bool | None,
+        max_attempts: int,
+        used_themes: set[str],
+        used_examples: set[str],
+    ) -> tuple[CandidateResult, str, str]:
+        mode, seed_label, riff_candidate, example_seed, theme = self._pick_seed(
+            riff=riff,
+            used_themes=used_themes,
+            used_examples=used_examples,
         )
-        if want_riff:
-            user_sub = self.storage.pick_riff_candidate() if self.storage is not None else None
-            examples = load_example_seeds()
-            if user_sub is not None and (not examples or random.random() < 0.5):
-                riff_candidate = user_sub
-            elif examples:
-                example_seed = random.choice(examples)
-
-        messages: list[dict[str, str]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": self._build_user_prompt(riff_candidate, example_seed)},
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": CODE_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": self._build_code_prompt(
+                    riff_candidate=riff_candidate,
+                    example_seed=example_seed,
+                    theme=theme,
+                ),
+            },
         ]
 
         last_error = "unknown failure"
         for attempt in range(1, max_attempts + 1):
             self.logger.info(
-                "Generating LLM %s demo (attempt %d/%d)",
-                "riff" if riff_candidate else "original",
+                "Candidate %d (%s: %s) attempt %d/%d",
+                idx,
+                mode,
+                seed_label[:48],
                 attempt,
                 max_attempts,
             )
@@ -225,54 +344,320 @@ class LlmDemoGenerator:
                 parsed = _parse_llm_json(raw)
             except (ValueError, json.JSONDecodeError) as exc:
                 last_error = f"Invalid JSON output: {exc}"
-                self.logger.warning("Attempt %d JSON parse failed: %s", attempt, last_error)
+                self.logger.warning("Candidate %d attempt %d JSON parse failed: %s", idx, attempt, last_error)
                 messages.append(
                     {
                         "role": "user",
                         "content": (
                             f"Your response could not be parsed ({last_error}). "
-                            "Reply ONLY with a valid JSON object containing title, commentary, and code."
+                            'Reply ONLY with a valid JSON object: {"code": "..."}'
                         ),
                     }
                 )
                 continue
 
-            result = self.runner.render(parsed["code"], output_path)
-            if not result.ok:
-                last_error = result.error
-                self.logger.warning("Attempt %d Logo error: %s", attempt, last_error)
+            res = self.runner.render(parsed["code"], png_path)
+            if not res.ok:
+                last_error = res.error
+                self.logger.warning("Candidate %d attempt %d Logo error: %s", idx, attempt, last_error)
                 messages.append(
                     {
                         "role": "user",
                         "content": (
                             f"That Logo program failed to run with error:\n{last_error}\n\n"
-                            "Fix the Logo code and reply ONLY with the corrected JSON object."
+                            'Fix the Logo code and reply ONLY with {"code": "..."}.'
                         ),
                     }
                 )
                 continue
 
-            if result.blank:
-                last_error = "Rendered video was completely blank (nothing drawn)"
-                self.logger.warning("Attempt %d produced a blank canvas", attempt)
+            passed, gate_reason = evaluate_pixel_gate(res, self.config)
+            if not passed and res.blank and attempt < max_attempts:
+                last_error = gate_reason
+                self.logger.warning("Candidate %d attempt %d produced blank canvas", idx, attempt)
                 messages.append(
                     {
                         "role": "user",
                         "content": (
                             "That program ran without errors, but the canvas stayed completely blank "
                             "(maybe penup stayed active, coordinates were off-screen, or the main procedure wasn't called). "
-                            "Fix it and reply ONLY with the updated JSON object."
+                            'Fix it and reply ONLY with {"code": "..."}.'
                         ),
                     }
                 )
                 continue
 
-            return DemoArtifact(
-                title=parsed["title"] or "Turtle Sketch",
-                commentary=parsed["commentary"],
-                source=parsed["code"],
-                render_result=result,
-                riff_of=riff_candidate,
+            return (
+                CandidateResult(
+                    index=idx,
+                    mode=mode,
+                    seed_label=seed_label,
+                    source=parsed["code"],
+                    render_result=res,
+                    passed_gate=passed,
+                    gate_reason=gate_reason,
+                    png_path=png_path,
+                    riff_of=riff_candidate,
+                ),
+                parsed["title"],
+                parsed["commentary"],
             )
 
-        raise RuntimeError(f"Failed to generate a valid Logo demo after {max_attempts} attempts: {last_error}")
+        return (
+            CandidateResult(
+                index=idx,
+                mode=mode,
+                seed_label=seed_label,
+                source="",
+                render_result=RenderResult(ok=False, error=last_error),
+                passed_gate=False,
+                gate_reason=last_error,
+                png_path=None,
+                riff_of=riff_candidate,
+            ),
+            "",
+            "",
+        )
+
+    def judge_images(
+        self,
+        items: list[tuple[Path, str]],
+        *,
+        judge_prompt: str | None = None,
+    ) -> dict[str, Any]:
+        if not items:
+            raise ValueError("No images supplied to judge")
+        vision_model = self.config.vision_model or self.config.llm_model
+        rubric = judge_prompt or load_judge_prompt(self.config)
+
+        content: list[dict[str, Any]] = [
+            {
+                "type": "text",
+                "text": (
+                    f"{rubric}\n\n"
+                    f"Evaluate the following {len(items)} candidate render(s):"
+                ),
+            }
+        ]
+        for idx, (img_path, label) in enumerate(items, start=1):
+            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            content.append({"type": "text", "text": f"Candidate {idx}: {label}"})
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{b64}"},
+                }
+            )
+
+        raw = self._chat_completion(
+            [{"role": "user", "content": content}],
+            model=vision_model,
+            temperature=0.4,
+        )
+        data = _extract_json_object(raw)
+
+        scores_by_idx: dict[int, tuple[int, str]] = {}
+        for entry in data.get("scores") or []:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                c_idx = int(entry["candidate"])
+                c_score = int(entry["score"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            scores_by_idx[c_idx] = (c_score, str(entry.get("reason") or "").strip())
+
+        winner_raw = data.get("winner")
+        winner_idx = int(winner_raw) if isinstance(winner_raw, (int, float, str)) and str(winner_raw).isdigit() else None
+        if winner_idx is not None and (winner_idx < 1 or winner_idx > len(items)):
+            winner_idx = None
+
+        return {
+            "winner": winner_idx,
+            "scores": scores_by_idx,
+            "title": sanitize_title(str(data.get("title") or "Turtle Sketch")),
+            "commentary": str(data.get("commentary") or "").strip(),
+            "raw": data,
+        }
+
+    def _caption_from_code(self, source: str) -> tuple[str, str]:
+        prompt = (
+            "Write a short title (2-5 words) and one brief sentence commentary (<140 chars) "
+            "for this Logo turtle program. Reply ONLY with JSON {\"title\": \"...\", \"commentary\": \"...\"}:\n\n"
+            f"```logo\n{source}\n```"
+        )
+        try:
+            raw = self._chat_completion(
+                [{"role": "user", "content": prompt}],
+                temperature=0.5,
+            )
+            data = _extract_json_object(raw)
+            return (
+                sanitize_title(str(data.get("title") or "Turtle Sketch")) or "Turtle Sketch",
+                str(data.get("commentary") or "").strip(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.logger.debug("Fallback caption failed: %s", exc)
+            return ("Turtle Sketch", "")
+
+    def generate_and_render(
+        self,
+        output_path: Path,
+        *,
+        riff: bool | None = None,
+        max_attempts: int = 3,
+        candidates: int | None = None,
+        keep_candidates_dir: Path | None = None,
+        judge_prompt_path: Path | None = None,
+    ) -> DemoArtifact:
+        num_candidates = max(1, candidates if candidates is not None else self.config.demo_candidates)
+        recent = self.storage.recent_post_titles(8) if self.storage else []
+        used_themes: set[str] = set()
+        used_examples: set[str] = set()
+
+        def _run_in_dir(work_dir: Path) -> DemoArtifact:
+            all_candidates: list[CandidateResult] = []
+            inline_captions: dict[int, tuple[str, str]] = {}
+
+            for idx in range(1, num_candidates + 1):
+                png_path = work_dir / f"cand_{idx:02d}.png"
+                cand, inline_title, inline_commentary = self._generate_one_candidate(
+                    idx,
+                    png_path,
+                    riff=riff,
+                    max_attempts=max_attempts,
+                    used_themes=used_themes,
+                    used_examples=used_examples,
+                )
+                if cand.source:
+                    (work_dir / f"cand_{idx:02d}.logo").write_text(
+                        f"; {cand.mode}: {cand.seed_label}\n{cand.source}\n",
+                        encoding="utf-8",
+                    )
+                inline_captions[idx] = (inline_title, inline_commentary)
+                all_candidates.append(cand)
+
+            survivors = [c for c in all_candidates if c.passed_gate and c.png_path and c.png_path.is_file()]
+            if not survivors:
+                reasons = "; ".join(f"#{c.index}: {c.gate_reason}" for c in all_candidates)
+                raise RuntimeError(
+                    f"Failed to generate a valid Logo demo across {num_candidates} candidate(s): {reasons}"
+                )
+
+            winner: CandidateResult | None = None
+            title = ""
+            commentary = ""
+
+            if self.config.vision_model:
+                rubric = load_judge_prompt(self.config, override_path=judge_prompt_path)
+                if recent:
+                    rubric = f"{rubric}\n\nAvoid repeating recent titles: {', '.join(recent)}."
+                judge_items = [
+                    (
+                        c.png_path,
+                        (
+                            f"{c.mode} ({c.seed_label}), ops={c.render_result.turtle_ops}, "
+                            f"coverage={c.render_result.metrics.get('non_bg_ratio', '?')}, "
+                            f"colors={c.render_result.metrics.get('unique_colors', '?')}"
+                        ),
+                    )
+                    for c in survivors
+                    if c.png_path is not None
+                ]
+                verdict = self.judge_images(judge_items, judge_prompt=rubric)
+                for local_idx, cand in enumerate(survivors, start=1):
+                    if local_idx in verdict["scores"]:
+                        cand.judge_score, cand.judge_reason = verdict["scores"][local_idx]
+                w_local = verdict["winner"]
+                if w_local is not None:
+                    cand = survivors[w_local - 1]
+                    score = cand.judge_score if cand.judge_score is not None else self.config.demo_min_judge_score
+                    if score >= self.config.demo_min_judge_score:
+                        winner = cand
+                        title = verdict["title"]
+                        commentary = verdict["commentary"]
+                    else:
+                        raise RuntimeError(
+                            f"Best candidate scored {score}/{self.config.demo_min_judge_score} "
+                            f"below minimum threshold ({cand.judge_reason})"
+                        )
+                else:
+                    raise RuntimeError("Vision judge rejected all candidates (winner=null)")
+            else:
+                winner = max(survivors, key=lambda c: _heuristic_score(c.render_result))
+                title, commentary = inline_captions.get(winner.index, ("", ""))
+                if not title:
+                    title, commentary = self._caption_from_code(winner.source)
+
+            if output_path.suffix.lower() == ".png" and winner.png_path is not None:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(winner.png_path, output_path)
+                final_res = RenderResult(
+                    ok=True,
+                    video_path=output_path,
+                    duration_seconds=0.0,
+                    turtle_ops=winner.render_result.turtle_ops,
+                    frames=1,
+                    blank=winner.render_result.blank,
+                    seed=winner.render_result.seed,
+                    metrics=winner.render_result.metrics,
+                    text_output=winner.render_result.text_output,
+                )
+            else:
+                replay_seed = winner.render_result.seed or None
+                if replay_seed is not None:
+                    final_res = self.runner.render(winner.source, output_path, seed=replay_seed)
+                else:
+                    final_res = self.runner.render(winner.source, output_path)
+                if not final_res.ok:
+                    raise RuntimeError(f"Winning candidate failed MP4 replay: {final_res.error}")
+
+            summary = [
+                {
+                    "index": c.index,
+                    "mode": c.mode,
+                    "seed_label": c.seed_label,
+                    "passed_gate": c.passed_gate,
+                    "gate_reason": c.gate_reason,
+                    "turtle_ops": c.render_result.turtle_ops,
+                    "seed": c.render_result.seed,
+                    "metrics": c.render_result.metrics,
+                    "judge_score": c.judge_score,
+                    "judge_reason": c.judge_reason,
+                    "png_path": str(c.png_path) if c.png_path else None,
+                }
+                for c in all_candidates
+            ]
+
+            if keep_candidates_dir is not None:
+                (work_dir / "tournament.json").write_text(
+                    json.dumps(
+                        {
+                            "winner_index": winner.index,
+                            "title": title,
+                            "commentary": commentary,
+                            "output": str(output_path),
+                            "candidates": summary,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+
+            return DemoArtifact(
+                title=title or "Turtle Sketch",
+                commentary=commentary,
+                source=winner.source,
+                render_result=final_res,
+                riff_of=winner.riff_of,
+                judge_score=winner.judge_score,
+                judge_reason=winner.judge_reason,
+                candidates_summary=summary,
+            )
+
+        if keep_candidates_dir is not None:
+            keep_candidates_dir.mkdir(parents=True, exist_ok=True)
+            return _run_in_dir(keep_candidates_dir)
+
+        with tempfile.TemporaryDirectory(prefix="logotron-tourney-") as td:
+            return _run_in_dir(Path(td))
