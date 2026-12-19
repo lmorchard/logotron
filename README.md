@@ -48,7 +48,7 @@ uv run logotron demo --candidates 4 --keep-candidates out/trial --db :memory: -o
 uv run logotron demo --riff -o out/riff.mp4
 
 # Run just the VLM judge & post-render captioner standalone on any PNG renders
-uv run logotron judge out/trial/cand_*.png --vision-model google/gemini-2.5-flash --prompt my-rubric.txt
+uv run logotron judge out/trial/cand_*.png --vision-model google/gemini-4-hydrogen --prompt my-rubric.txt
 
 # One-shot Mastodon poll (dry-run or live)
 uv run logotron poll --dry-run
