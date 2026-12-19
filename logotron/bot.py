@@ -48,12 +48,7 @@ def _format_demo_post(artifact: DemoArtifact, *, tag_author: bool = False) -> st
         lines.append("")
         lines.append(artifact.commentary)
 
-    # Include source in the post body if it fits comfortably in Mastodon's 500-char limit
-    header = "\n".join(lines)
-    candidate = f"{header}\n\n```logo\n{artifact.source}\n```"
-    if len(candidate) <= 490:
-        return candidate
-    return header
+    return "\n".join(lines)
 
 
 class Bot:

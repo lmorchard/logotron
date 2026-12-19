@@ -284,3 +284,28 @@ def test_concurrent_scheduled_demo_only_posts_once():
     assert gen.calls == 1
     assert len(client.status_posts) == 1
     assert sum(1 for r in results if r is not None) == 1
+
+
+def test_demo_post_keeps_source_in_alt_text_only(tmp_path):
+    from logotron.bot import _format_demo_post
+    from logotron.llm_demo import DemoArtifact
+
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"mp4")
+    artifact = DemoArtifact(
+        title="Spiral Sketch",
+        commentary="Spinning neon spiral.",
+        source="repeat 36 [fd 50 rt 10]",
+        render_result=RenderResult(ok=True, video_path=video, duration_seconds=2.0, turtle_ops=72),
+    )
+
+    body = _format_demo_post(artifact)
+    assert "repeat 36" not in body
+    assert "Spiral Sketch" in body
+    assert "Spinning neon spiral." in body
+
+    client = FakeClient()
+    bot = Bot(Config(db_path=":memory:"), storage=Storage(":memory:"), runner=FakeRunner(), client=client)
+    bot._publish_demo(artifact, post=True)
+    assert "repeat 36 [fd 50 rt 10]" not in client.status_posts[0][0]
+    assert "repeat 36 [fd 50 rt 10]" in client.media_posts[0][2]["description"]
