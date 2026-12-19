@@ -80,6 +80,12 @@ class Config:
     demo_visibility: str = "public"
     demo_tag_author: bool = False
 
+    # Stage 2/3 feedback sync & evolutionary breeding
+    feedback_sync_interval_min: int = 30
+    feedback_sync_window: int = 40
+    feedback_few_shot_count: int = 2
+    demo_crossover_probability: float = 0.2
+
     def __post_init__(self) -> None:
         if not self.db_path:
             self.db_path = str(Path(self.data_base_dir) / "logotron.db")

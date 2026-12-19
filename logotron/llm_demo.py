@@ -16,7 +16,16 @@ import httpx
 from .config import Config
 from .logo_runner import LogoRunner, RenderResult, evaluate_pixel_gate
 from .parser import sanitize_title
-from .storage import SeedEntry, Storage, Submission
+from .storage import BotPost, SeedEntry, Storage, Submission
+
+CURATED_PALETTES: list[tuple[str, str, list[str]]] = [
+    ("Deep Slate Neon", "#161822", ["cyan", "gold", "hotpink", "aquamarine"]),
+    ("Woodblock Indigo", "#121926", ["tomato", "wheat", "lightseagreen", "skyblue"]),
+    ("Desert Night", "#1c1614", ["sandybrown", "coral", "turquoise", "khaki"]),
+    ("Mid-Century Pine", "#111d1a", ["orange", "palegreen", "plum", "lemonchiffon"]),
+    ("Bauhaus Ink", "#18181f", ["crimson", "gold", "deepskyblue", "whitesmoke"]),
+    ("Aubergine Dusk", "#1e141c", ["orchid", "springgreen", "peachpuff", "cyan"]),
+]
 
 THEME_SEEDS = [
     "spirograph / hypotrochoid curves with shifting palette",
@@ -122,6 +131,8 @@ class CandidateResult:
     riff_of: Submission | None = None
     judge_score: int | None = None
     judge_reason: str = ""
+    seed_family: str = ""
+    parent_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -133,6 +144,8 @@ class DemoArtifact:
     riff_of: Submission | None = None
     judge_score: int | None = None
     judge_reason: str = ""
+    seed_family: str = ""
+    parent_ids: list[str] = field(default_factory=list)
     candidates_summary: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -255,6 +268,29 @@ class LlmDemoGenerator:
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError(f"Unexpected LLM response shape: {body}") from exc
 
+    def _format_favorites_context(self) -> str:
+        if self.storage is None or self.config.feedback_few_shot_count <= 0:
+            return ""
+        favorites = self.storage.top_bot_posts(
+            limit=self.config.feedback_few_shot_count,
+            min_engagement=1,
+        )
+        if not favorites:
+            return ""
+        lines = [
+            "Audience favorites on the timeline (notice their framing, contrast, and clean layering — invent something fresh rather than copying):"
+        ]
+        for fav in favorites:
+            stats = f"{fav.favourites_count} favs, {fav.reblogs_count} boosts"
+            if fav.replies_count:
+                stats += f", {fav.replies_count} replies"
+            notes = f" — {fav.judge_notes}" if fav.judge_notes else ""
+            snippet = fav.source.strip()
+            if len(snippet) > 360:
+                snippet = snippet[:357] + "..."
+            lines.append(f'- "{fav.title or "Untitled"}" ({stats}{notes}):\n```logo\n{snippet}\n```')
+        return "\n".join(lines)
+
     def _pick_seed(
         self,
         *,
@@ -262,7 +298,8 @@ class LlmDemoGenerator:
         used_themes: set[str],
         used_examples: set[str],
         used_seed_ids: set[int] | None = None,
-    ) -> tuple[str, str, Submission | None, SeedEntry | None, tuple[str, str] | None, str | None]:
+        used_bot_ids: set[int] | None = None,
+    ) -> dict[str, Any]:
         want_riff = riff is True or (
             riff is None and random.random() < self.config.demo_riff_probability
         )
@@ -273,13 +310,60 @@ class LlmDemoGenerator:
                 if self.storage is not None
                 else None
             )
+            bot_post = (
+                self.storage.pick_bot_post_riff_candidate(exclude_ids=used_bot_ids)
+                if self.storage is not None
+                else None
+            )
             examples = load_example_seeds()
             fresh_examples = [ex for ex in examples if ex[0] not in used_examples]
             pool_examples = fresh_examples or examples
 
+            # Stage 3 crossover: breed two distinct strong parents when available
+            crossover_pool: list[tuple[str, str, str]] = []
+            if seed_entry is not None:
+                crossover_pool.append(
+                    (
+                        f"seed_pool:{seed_entry.id}",
+                        seed_entry.title or seed_entry.seed_label or f"seed-{seed_entry.id}",
+                        seed_entry.source,
+                    )
+                )
+            if bot_post is not None:
+                crossover_pool.append(
+                    (
+                        f"bot_post:{bot_post.id}",
+                        bot_post.title or f"post-{bot_post.id}",
+                        bot_post.source,
+                    )
+                )
+            if len(pool_examples) >= 2 and len(crossover_pool) < 2:
+                for ex_title, ex_src in random.sample(pool_examples, k=2 - len(crossover_pool)):
+                    crossover_pool.append((f"example:{ex_title}", ex_title, ex_src))
+
+            if (
+                len(crossover_pool) >= 2
+                and (seed_entry is not None or bot_post is not None)
+                and random.random() < self.config.demo_crossover_probability
+            ):
+                p_a, p_b = crossover_pool[0], crossover_pool[1]
+                if used_seed_ids is not None and p_a[0].startswith("seed_pool:") and seed_entry is not None:
+                    used_seed_ids.add(seed_entry.id)
+                if used_bot_ids is not None and bot_post is not None and p_b[0] == f"bot_post:{bot_post.id}":
+                    used_bot_ids.add(bot_post.id)
+                return {
+                    "mode": "crossover",
+                    "seed_label": f"{p_a[1]} x {p_b[1]}",
+                    "seed_family": "crossover",
+                    "parent_ids": [p_a[0], p_b[0]],
+                    "crossover_parents": (p_a, p_b),
+                }
+
             sources: list[str] = []
             if seed_entry is not None:
                 sources.append("seed_pool")
+            if bot_post is not None:
+                sources.append("bot_post")
             if user_sub is not None:
                 sources.append("user_sub")
             if pool_examples:
@@ -291,27 +375,101 @@ class LlmDemoGenerator:
                     if used_seed_ids is not None:
                         used_seed_ids.add(seed_entry.id)
                     label = seed_entry.title or seed_entry.seed_label or f"seed-{seed_entry.id}"
-                    return ("riff_runner_up", label, None, seed_entry, None, None)
+                    return {
+                        "mode": "riff_runner_up",
+                        "seed_label": label,
+                        "seed_family": seed_entry.seed_label or label,
+                        "parent_ids": [f"seed_pool:{seed_entry.id}"],
+                        "seed_entry": seed_entry,
+                    }
+                if chosen_source == "bot_post" and bot_post is not None:
+                    if used_bot_ids is not None:
+                        used_bot_ids.add(bot_post.id)
+                    label = bot_post.title or f"post-{bot_post.id}"
+                    return {
+                        "mode": "riff_bot_post",
+                        "seed_label": label,
+                        "seed_family": bot_post.seed_family or label,
+                        "parent_ids": [f"bot_post:{bot_post.id}"],
+                        "bot_post": bot_post,
+                    }
                 if chosen_source == "user_sub" and user_sub is not None:
-                    return ("riff_user", user_sub.title or user_sub.acct, user_sub, None, None, None)
+                    label = user_sub.title or user_sub.acct
+                    return {
+                        "mode": "riff_user",
+                        "seed_label": label,
+                        "seed_family": label,
+                        "parent_ids": [f"submission:{user_sub.id}"],
+                        "riff_candidate": user_sub,
+                    }
                 if pool_examples:
                     ex = random.choice(pool_examples)
                     used_examples.add(ex[0])
-                    return ("riff_example", ex[0], None, None, ex, None)
+                    return {
+                        "mode": "riff_example",
+                        "seed_label": ex[0],
+                        "seed_family": ex[0],
+                        "parent_ids": [f"example:{ex[0]}"],
+                        "example_seed": ex,
+                    }
 
         fresh_themes = [t for t in THEME_SEEDS if t not in used_themes]
         theme = random.choice(fresh_themes or THEME_SEEDS)
         used_themes.add(theme)
-        return ("original", theme, None, None, None, theme)
+        return {
+            "mode": "original",
+            "seed_label": theme,
+            "seed_family": theme,
+            "parent_ids": [],
+            "theme": theme,
+        }
 
     def _build_code_prompt(
         self,
         *,
         riff_candidate: Submission | None = None,
         seed_entry: SeedEntry | None = None,
+        bot_post: BotPost | None = None,
+        crossover_parents: tuple[tuple[str, str, str], tuple[str, str, str]] | None = None,
         example_seed: tuple[str, str] | None = None,
         theme: str | None = None,
+        palette: tuple[str, str, list[str]] | None = None,
+        favorites_context: str = "",
     ) -> str:
+        pal = palette or random.choice(CURATED_PALETTES)
+        pal_name, pal_bg, pal_colors = pal
+        pal_hint = (
+            f'Suggested palette "{pal_name}": `setbg "{pal_bg}"` with `pick [{" ".join(pal_colors)}]` '
+            "(alternate busy patterned layers with clean spacer rings so the composition stays legible)."
+        )
+        fav_block = f"\n\n{favorites_context}" if favorites_context else ""
+
+        if crossover_parents is not None:
+            (_, title_a, src_a), (_, title_b, src_b) = crossover_parents
+            return (
+                f'Crossbreed a new Logo program combining the structural geometry of "{title_a}" '
+                f'with the motif, layering, or texture of "{title_b}":\n\n'
+                f"Parent A ({title_a}):\n```logo\n{src_a}\n```\n\n"
+                f"Parent B ({title_b}):\n```logo\n{src_b}\n```\n\n"
+                f"{pal_hint}\n"
+                "Keep the result cohesive, well-centered inside [-340..340] x [-250..250], and cleanly spaced."
+                f"{fav_block}\n"
+                'Reply ONLY with JSON: {"code": "..."}'
+            )
+
+        if bot_post is not None:
+            stats = f"{bot_post.favourites_count} favs, {bot_post.reblogs_count} boosts"
+            notes = f'\nJudge note on parent: "{bot_post.judge_notes}"' if bot_post.judge_notes else ""
+            return (
+                f'Create an inventive descendant remixing our prior sketch "{bot_post.title or "Untitled"}" ({stats}):\n\n'
+                f"```logo\n{bot_post.source}\n```"
+                f"{notes}\n"
+                f"{pal_hint}\n"
+                "Keep a recognizable visual kinship, then push the symmetry, spacing, or geometric twist further."
+                f"{fav_block}\n"
+                'Reply ONLY with JSON: {"code": "..."}'
+            )
+
         if seed_entry is not None:
             label = seed_entry.title or seed_entry.seed_label or "runner-up sketch"
             critique = (
@@ -324,8 +482,10 @@ class LlmDemoGenerator:
                 f"(scored {seed_entry.judge_score}/10):\n\n"
                 f"```logo\n{seed_entry.source}\n```\n"
                 f"{critique}"
+                f"{pal_hint}\n"
                 "Keep what works visually, address or elevate what the judge noted, and push the "
-                "symmetry, color palette, layering, or spacing further on a dark canvas.\n"
+                "symmetry, color palette, layering, or spacing further on a dark canvas."
+                f"{fav_block}\n"
                 'Reply ONLY with JSON: {"code": "..."}'
             )
 
@@ -334,8 +494,10 @@ class LlmDemoGenerator:
             return (
                 f"Create an inventive remix/riff on this Logo program{title_hint}:\n\n"
                 f"```logo\n{riff_candidate.source}\n```\n\n"
+                f"{pal_hint}\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist."
+                f"{fav_block}\n"
                 'Reply ONLY with JSON: {"code": "..."}'
             )
 
@@ -344,15 +506,19 @@ class LlmDemoGenerator:
             return (
                 f'Create an inventive remix/riff on the classic Logo program "{seed_title}":\n\n'
                 f"```logo\n{seed_source}\n```\n\n"
+                f"{pal_hint}\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist."
+                f"{fav_block}\n"
                 'Reply ONLY with JSON: {"code": "..."}'
             )
 
         chosen_theme = theme or random.choice(THEME_SEEDS)
         return (
             f"Compose an original, visually compelling Logo turtle drawing inspired by: {chosen_theme}.\n"
-            "Make sure the drawing fits comfortably inside the 800x600 viewport with clean breathing room.\n"
+            f"{pal_hint}\n"
+            "Make sure the drawing fits comfortably inside the 800x600 viewport with clean breathing room."
+            f"{fav_block}\n"
             'Reply ONLY with JSON: {"code": "..."}'
         )
 
@@ -366,22 +532,35 @@ class LlmDemoGenerator:
         used_themes: set[str],
         used_examples: set[str],
         used_seed_ids: set[int] | None = None,
+        used_bot_ids: set[int] | None = None,
+        favorites_context: str = "",
     ) -> tuple[CandidateResult, str, str]:
-        mode, seed_label, riff_candidate, seed_entry, example_seed, theme = self._pick_seed(
+        picked = self._pick_seed(
             riff=riff,
             used_themes=used_themes,
             used_examples=used_examples,
             used_seed_ids=used_seed_ids,
+            used_bot_ids=used_bot_ids,
         )
+        mode = picked["mode"]
+        seed_label = picked["seed_label"]
+        seed_family = picked["seed_family"]
+        parent_ids = list(picked["parent_ids"])
+        riff_candidate = picked.get("riff_candidate")
+        palette = CURATED_PALETTES[(idx - 1) % len(CURATED_PALETTES)]
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": CODE_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": self._build_code_prompt(
                     riff_candidate=riff_candidate,
-                    seed_entry=seed_entry,
-                    example_seed=example_seed,
-                    theme=theme,
+                    seed_entry=picked.get("seed_entry"),
+                    bot_post=picked.get("bot_post"),
+                    crossover_parents=picked.get("crossover_parents"),
+                    example_seed=picked.get("example_seed"),
+                    theme=picked.get("theme"),
+                    palette=palette,
+                    favorites_context=favorites_context,
                 ),
             },
         ]
@@ -457,6 +636,8 @@ class LlmDemoGenerator:
                     gate_reason=gate_reason,
                     png_path=png_path,
                     riff_of=riff_candidate,
+                    seed_family=seed_family,
+                    parent_ids=parent_ids,
                 ),
                 parsed["title"],
                 parsed["commentary"],
@@ -473,6 +654,8 @@ class LlmDemoGenerator:
                 gate_reason=last_error,
                 png_path=None,
                 riff_of=riff_candidate,
+                seed_family=seed_family,
+                parent_ids=parent_ids,
             ),
             "",
             "",
@@ -581,9 +764,11 @@ class LlmDemoGenerator:
     ) -> DemoArtifact:
         num_candidates = max(1, candidates if candidates is not None else self.config.demo_candidates)
         recent = self.storage.recent_post_titles(8) if self.storage else []
+        favorites_context = self._format_favorites_context()
         used_themes: set[str] = set()
         used_examples: set[str] = set()
         used_seed_ids: set[int] = set()
+        used_bot_ids: set[int] = set()
 
         def _run_in_dir(work_dir: Path) -> DemoArtifact:
             all_candidates: list[CandidateResult] = []
@@ -599,6 +784,8 @@ class LlmDemoGenerator:
                     used_themes=used_themes,
                     used_examples=used_examples,
                     used_seed_ids=used_seed_ids,
+                    used_bot_ids=used_bot_ids,
+                    favorites_context=favorites_context,
                 )
                 if cand.source:
                     (work_dir / f"cand_{idx:02d}.logo").write_text(
@@ -702,6 +889,8 @@ class LlmDemoGenerator:
                     "index": c.index,
                     "mode": c.mode,
                     "seed_label": c.seed_label,
+                    "seed_family": c.seed_family,
+                    "parent_ids": c.parent_ids,
                     "passed_gate": c.passed_gate,
                     "gate_reason": c.gate_reason,
                     "turtle_ops": c.render_result.turtle_ops,
@@ -721,6 +910,8 @@ class LlmDemoGenerator:
                             "winner_index": winner.index,
                             "title": title,
                             "commentary": commentary,
+                            "seed_family": winner.seed_family,
+                            "parent_ids": winner.parent_ids,
                             "output": str(output_path),
                             "candidates": summary,
                         },
@@ -737,6 +928,8 @@ class LlmDemoGenerator:
                 riff_of=winner.riff_of,
                 judge_score=winner.judge_score,
                 judge_reason=winner.judge_reason,
+                seed_family=winner.seed_family,
+                parent_ids=winner.parent_ids,
                 candidates_summary=summary,
             )
 

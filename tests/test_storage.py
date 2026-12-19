@@ -95,3 +95,56 @@ def test_storage_seed_pool_dedups_trims_and_decays():
     assert other is not None
     assert other.id != picked.id
     db.close()
+
+
+def test_storage_bot_posts_engagement_migration_and_picking(tmp_path):
+    import sqlite3
+
+    db_file = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        """
+        CREATE TABLE bot_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            status_id TEXT DEFAULT '',
+            title TEXT DEFAULT '',
+            source TEXT NOT NULL,
+            riff_of_submission_id INTEGER,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO bot_posts (kind, status_id, title, source, created_at) VALUES ('demo', 'st-1', 'Legacy Star', 'repeat 5 [fd 80 rt 144]', '2026-12-01T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Storage(db_file)
+    p2_id = db.record_bot_post(
+        kind="demo",
+        status_id="st-2",
+        title="Popular Mandala",
+        source="repeat 12 [fd 60 rt 30]",
+        judge_score=8,
+        judge_notes="Crisp radial layering",
+        seed_family="mandala",
+        parent_ids=["bot_post:1"],
+    )
+    assert db.update_bot_post_engagement("st-1", favourites_count=1, reblogs_count=0, replies_count=0)
+    assert db.update_bot_post_engagement("st-2", favourites_count=3, reblogs_count=2, replies_count=1)
+    assert not db.update_bot_post_engagement("missing", favourites_count=1, reblogs_count=0, replies_count=0)
+
+    top = db.top_bot_posts(limit=2, min_engagement=1)
+    assert len(top) == 2
+    assert top[0].id == p2_id
+    assert top[0].engagement_score == 1.5 * 3 + 3.0 * 2 + 2.0 * 1
+    assert top[0].seed_family == "mandala"
+    assert top[0].parent_ids == ["bot_post:1"]
+    assert top[0].last_synced_at != ""
+
+    picked = db.pick_bot_post_riff_candidate(exclude_ids={1})
+    assert picked is not None
+    assert picked.id == p2_id
+    db.close()

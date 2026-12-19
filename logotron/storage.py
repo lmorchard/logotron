@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 import threading
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 
@@ -44,6 +45,69 @@ class SeedEntry:
     judge_reason: str
     times_used: int
     created_at: str
+
+
+@dataclass
+class BotPost:
+    id: int
+    kind: str
+    status_id: str
+    title: str
+    source: str
+    riff_of_submission_id: int | None
+    favourites_count: int = 0
+    reblogs_count: int = 0
+    replies_count: int = 0
+    last_synced_at: str = ""
+    judge_score: int | None = None
+    judge_notes: str = ""
+    seed_family: str = ""
+    parent_ids: list[str] = field(default_factory=list)
+    created_at: str = ""
+
+    @property
+    def engagement_score(self) -> float:
+        return (
+            1.5 * self.favourites_count
+            + 3.0 * self.reblogs_count
+            + 2.0 * self.replies_count
+        )
+
+
+def _parse_parent_ids(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [str(x) for x in data if x]
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
+def _row_to_bot_post(row: sqlite3.Row) -> BotPost:
+    return BotPost(
+        id=int(row["id"]),
+        kind=str(row["kind"]),
+        status_id=str(row["status_id"] or ""),
+        title=str(row["title"] or ""),
+        source=str(row["source"]),
+        riff_of_submission_id=(
+            int(row["riff_of_submission_id"])
+            if row["riff_of_submission_id"] is not None
+            else None
+        ),
+        favourites_count=int(row["favourites_count"] or 0),
+        reblogs_count=int(row["reblogs_count"] or 0),
+        replies_count=int(row["replies_count"] or 0),
+        last_synced_at=str(row["last_synced_at"] or ""),
+        judge_score=int(row["judge_score"]) if row["judge_score"] is not None else None,
+        judge_notes=str(row["judge_notes"] or ""),
+        seed_family=str(row["seed_family"] or ""),
+        parent_ids=_parse_parent_ids(row["parent_ids"]),
+        created_at=str(row["created_at"]),
+    )
 
 
 class Storage:
@@ -91,6 +155,14 @@ class Storage:
                     title TEXT DEFAULT '',
                     source TEXT NOT NULL,
                     riff_of_submission_id INTEGER,
+                    favourites_count INTEGER NOT NULL DEFAULT 0,
+                    reblogs_count INTEGER NOT NULL DEFAULT 0,
+                    replies_count INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at TEXT DEFAULT '',
+                    judge_score INTEGER,
+                    judge_notes TEXT DEFAULT '',
+                    seed_family TEXT DEFAULT '',
+                    parent_ids TEXT DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
 
@@ -106,6 +178,25 @@ class Storage:
                 );
                 """
             )
+            existing_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(bot_posts)").fetchall()
+            }
+            migrations = [
+                ("favourites_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("reblogs_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("replies_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("last_synced_at", "TEXT DEFAULT ''"),
+                ("judge_score", "INTEGER"),
+                ("judge_notes", "TEXT DEFAULT ''"),
+                ("seed_family", "TEXT DEFAULT ''"),
+                ("parent_ids", "TEXT DEFAULT '[]'"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE bot_posts ADD COLUMN {col_name} {col_def}"
+                    )
 
     def is_notification_processed(self, notification_id: str) -> bool:
         with self._lock:
@@ -191,16 +282,141 @@ class Storage:
         title: str,
         source: str,
         riff_of_submission_id: int | None = None,
-    ) -> None:
+        judge_score: int | None = None,
+        judge_notes: str = "",
+        seed_family: str = "",
+        parent_ids: list[str] | None = None,
+    ) -> int:
+        parent_json = json.dumps(list(parent_ids or []))
         with self._lock, self._conn:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """
-                INSERT INTO bot_posts
-                    (kind, status_id, title, source, riff_of_submission_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO bot_posts (
+                    kind, status_id, title, source, riff_of_submission_id,
+                    judge_score, judge_notes, seed_family, parent_ids, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (kind, str(status_id), title, source, riff_of_submission_id, _utc_now_iso()),
+                (
+                    kind,
+                    str(status_id),
+                    title,
+                    source,
+                    riff_of_submission_id,
+                    int(judge_score) if judge_score is not None else None,
+                    judge_notes,
+                    seed_family,
+                    parent_json,
+                    _utc_now_iso(),
+                ),
             )
+            return int(cur.lastrowid or 0)
+
+    def list_bot_posts(self, limit: int = 50) -> list[BotPost]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM bot_posts
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [_row_to_bot_post(r) for r in rows]
+
+    def update_bot_post_engagement(
+        self,
+        status_id: str,
+        *,
+        favourites_count: int,
+        reblogs_count: int,
+        replies_count: int,
+    ) -> bool:
+        if not status_id:
+            return False
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE bot_posts
+                SET favourites_count = ?,
+                    reblogs_count = ?,
+                    replies_count = ?,
+                    last_synced_at = ?
+                WHERE status_id = ?
+                """,
+                (
+                    max(0, int(favourites_count)),
+                    max(0, int(reblogs_count)),
+                    max(0, int(replies_count)),
+                    _utc_now_iso(),
+                    str(status_id),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def top_bot_posts(self, limit: int = 3, *, min_engagement: int = 1) -> list[BotPost]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM bot_posts
+                WHERE length(trim(source)) > 0
+                  AND (favourites_count + reblogs_count + replies_count) >= ?
+                ORDER BY (
+                    1.5 * favourites_count
+                    + 3.0 * reblogs_count
+                    + 2.0 * replies_count
+                    + COALESCE(judge_score, 0) * 0.25
+                ) DESC, id DESC
+                LIMIT ?
+                """,
+                (max(0, int(min_engagement)), max(1, int(limit))),
+            ).fetchall()
+        return [_row_to_bot_post(r) for r in rows]
+
+    def pick_bot_post_riff_candidate(
+        self,
+        *,
+        exclude_ids: set[int] | None = None,
+        cooldown_hours: float = 12.0,
+        now: datetime | None = None,
+    ) -> BotPost | None:
+        now = now or datetime.now(UTC)
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM bot_posts
+                WHERE length(trim(source)) > 0
+                ORDER BY id DESC
+                LIMIT 60
+                """
+            ).fetchall()
+        posts = [_row_to_bot_post(r) for r in rows]
+        if not posts:
+            return None
+
+        recent_parent_refs: set[str] = set()
+        cutoff = now - timedelta(hours=cooldown_hours)
+        for p in posts:
+            created = _parse_iso(p.created_at)
+            if created is not None and created >= cutoff:
+                recent_parent_refs.update(p.parent_ids)
+
+        candidates = [p for p in posts if not exclude_ids or p.id not in exclude_ids]
+        if not candidates:
+            return None
+
+        weights: list[float] = []
+        for p in candidates:
+            base = (
+                1.0
+                + 1.5 * p.favourites_count
+                + 3.0 * p.reblogs_count
+                + 1.0 * p.replies_count
+                + 0.3 * float(p.judge_score if p.judge_score is not None else 5)
+            )
+            penalty = 0.2 if f"bot_post:{p.id}" in recent_parent_refs else 1.0
+            weights.append(max(0.05, base * penalty))
+        return random.choices(candidates, weights=weights, k=1)[0]
 
     def pick_riff_candidate(self) -> Submission | None:
         with self._lock:

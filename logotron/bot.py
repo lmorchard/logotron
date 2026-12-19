@@ -78,6 +78,8 @@ class Bot:
         self._in_flight_notifications: set[str] = set()
         self._in_flight_statuses: set[str] = set()
         self._demo_lock = threading.Lock()
+        self._account_id: str | None = None
+        self._last_feedback_sync_at: datetime | None = None
 
     @property
     def client(self) -> Any:
@@ -410,6 +412,10 @@ class Bot:
                 title=artifact.title,
                 source=artifact.source,
                 riff_of_submission_id=artifact.riff_of.id if artifact.riff_of else None,
+                judge_score=artifact.judge_score,
+                judge_notes=artifact.judge_reason,
+                seed_family=artifact.seed_family,
+                parent_ids=artifact.parent_ids,
             )
             self.logger.info("Posted autonomous demo id=%s title=%r", posted_id, artifact.title)
 
@@ -426,8 +432,47 @@ class Bot:
             "turtle_ops": artifact.render_result.turtle_ops,
             "judge_score": artifact.judge_score,
             "judge_reason": artifact.judge_reason,
+            "seed_family": artifact.seed_family,
+            "parent_ids": artifact.parent_ids,
             "candidates": artifact.candidates_summary,
         }
+
+    def sync_engagement(self, *, limit: int | None = None) -> dict[str, Any]:
+        if self._account_id is None:
+            me = self.client.account_verify_credentials()
+            self._account_id = str(me["id"])
+        fetch_limit = max(1, min(80, limit or self.config.feedback_sync_window))
+        statuses = list(self.client.account_statuses(self._account_id, limit=fetch_limit))
+        updated = 0
+        for st in statuses:
+            sid = str(st.get("id", ""))
+            if not sid:
+                continue
+            if self.storage.update_bot_post_engagement(
+                sid,
+                favourites_count=int(st.get("favourites_count") or 0),
+                reblogs_count=int(st.get("reblogs_count") or 0),
+                replies_count=int(st.get("replies_count") or 0),
+            ):
+                updated += 1
+        self._last_feedback_sync_at = datetime.now(UTC)
+        self.logger.info("Synced Fediverse engagement: fetched=%d updated=%d", len(statuses), updated)
+        return {"fetched": len(statuses), "updated": updated}
+
+    def maybe_sync_engagement(self, now: datetime | None = None) -> dict[str, Any] | None:
+        if not self.config.mastodon_configured or self.config.feedback_sync_interval_min <= 0:
+            return None
+        now = now or datetime.now(UTC)
+        if (
+            self._last_feedback_sync_at is not None
+            and now - self._last_feedback_sync_at < timedelta(minutes=self.config.feedback_sync_interval_min)
+        ):
+            return None
+        try:
+            return self.sync_engagement()
+        except Exception as exc:  # noqa: BLE001 - engagement sync is best-effort
+            self.logger.warning("Fediverse engagement sync failed: %s", exc)
+            return None
 
     def should_post_scheduled_demo(self, now: datetime | None = None) -> bool:
         if not self.config.demo_enabled or not self.config.llm_configured:
@@ -452,6 +497,7 @@ class Bot:
         try:
             if not self.should_post_scheduled_demo():
                 return None
+            self.maybe_sync_engagement()
             try:
                 return self.generate_and_post_demo(post=True)
             except Exception:
@@ -462,6 +508,7 @@ class Bot:
 
     def _demo_loop(self) -> None:
         while not self._stop_event.wait(timeout=300):
+            self.maybe_sync_engagement()
             self.maybe_post_scheduled_demo()
 
     def _resolve_stream_mode(self) -> str:

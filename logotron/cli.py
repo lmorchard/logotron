@@ -178,6 +178,50 @@ def _cmd_poll(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def _cmd_stats(args: argparse.Namespace, config: Config) -> int:
+    storage = Storage(args.db or config.db_path)
+    sync_result = None
+    if args.sync:
+        bot = Bot(config, storage=storage)
+        sync_result = bot.sync_engagement(limit=args.limit)
+
+    posts = storage.list_bot_posts(limit=args.limit)
+    seeds = storage.list_seed_pool(limit=args.limit)
+    out = {
+        "sync": sync_result,
+        "bot_posts": [
+            {
+                "id": p.id,
+                "kind": p.kind,
+                "status_id": p.status_id,
+                "title": p.title,
+                "judge_score": p.judge_score,
+                "favourites_count": p.favourites_count,
+                "reblogs_count": p.reblogs_count,
+                "replies_count": p.replies_count,
+                "engagement_score": p.engagement_score,
+                "seed_family": p.seed_family,
+                "parent_ids": p.parent_ids,
+                "last_synced_at": p.last_synced_at,
+                "created_at": p.created_at,
+            }
+            for p in posts
+        ],
+        "seed_pool": [
+            {
+                "id": s.id,
+                "seed_label": s.seed_label,
+                "judge_score": s.judge_score,
+                "judge_reason": s.judge_reason,
+                "times_used": s.times_used,
+            }
+            for s in seeds
+        ],
+    }
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def _cmd_auth(args: argparse.Namespace, config: Config) -> int:
     import httpx
 
@@ -322,6 +366,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_poll = sub.add_parser("poll", help="Poll Mastodon notifications once")
     p_poll.add_argument("--dry-run", action="store_true", help="Do not post replies or dismiss")
 
+    p_stats = sub.add_parser("stats", help="Inspect bot_posts engagement stats and seed_pool")
+    p_stats.add_argument("--sync", action="store_true", help="Fetch latest Fediverse engagement counts first")
+    p_stats.add_argument("--limit", type=int, default=25, help="Max posts/seeds to show")
+    p_stats.add_argument("--db", help="Override SQLite path")
+
     sub.add_parser("run", help="Start the Mastodon streaming bot + scheduled demo loop")
     return parser
 
@@ -346,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_judge(args, config)
     if args.command == "poll":
         return _cmd_poll(args, config)
+    if args.command == "stats":
+        return _cmd_stats(args, config)
     if args.command == "run":
         return _cmd_run(config)
     return 1

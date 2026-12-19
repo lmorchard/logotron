@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -125,31 +126,43 @@ class LogoRunner:
 
             self.logger.debug("Running jslogo renderer for %s", output_path)
             try:
-                proc = subprocess.run(
+                proc = subprocess.Popen(
                     cmd,
                     env=safe_env,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
-                    timeout=self.config.render_timeout_sec,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                return RenderResult(
-                    ok=False,
-                    error=f"Rendering timed out after {self.config.render_timeout_sec}s",
+                    start_new_session=True,
                 )
             except OSError as exc:
                 return RenderResult(ok=False, error=f"Failed to launch renderer: {exc}")
 
+            try:
+                stdout, stderr = proc.communicate(timeout=self.config.render_timeout_sec)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.SubprocessError:
+                    proc.kill()
+                    proc.wait()
+                return RenderResult(
+                    ok=False,
+                    error=f"Rendering timed out after {self.config.render_timeout_sec}s",
+                )
+
             if proc.returncode != 0:
-                err_msg = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                err_msg = (stderr or stdout or f"exit code {proc.returncode}").strip()
                 return RenderResult(ok=False, error=err_msg)
 
             if not output_path.is_file() or output_path.stat().st_size == 0:
                 return RenderResult(ok=False, error="Renderer exited 0 but produced no video file")
 
             try:
-                meta = json.loads(proc.stdout.strip().splitlines()[-1])
+                meta = json.loads(stdout.strip().splitlines()[-1])
             except (IndexError, ValueError, json.JSONDecodeError):
                 meta = {}
 

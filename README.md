@@ -53,6 +53,9 @@ uv run logotron judge out/trial/cand_*.png --vision-model google/gemini-4-hydrog
 # One-shot Mastodon poll (dry-run or live)
 uv run logotron poll --dry-run
 
+# Inspect tracked bot_posts engagement, lineages, and seed_pool (add --sync to refresh from Fediverse)
+uv run logotron stats --sync
+
 # Run tests
 uv run pytest
 ```

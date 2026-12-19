@@ -8,11 +8,13 @@ from logotron.storage import Storage
 
 
 class FakeClient:
-    def __init__(self, notifications=None):
+    def __init__(self, notifications=None, statuses=None):
         self._notifications = notifications or []
+        self._statuses = statuses or []
         self.media_posts = []
         self.status_posts = []
         self.dismissed = []
+        self.account_status_calls = 0
 
     def notifications(self, types=None):
         return list(self._notifications)
@@ -27,6 +29,13 @@ class FakeClient:
 
     def notifications_dismiss(self, nid):
         self.dismissed.append(nid)
+
+    def account_verify_credentials(self):
+        return {"id": "acct-bot-1", "acct": "logotron"}
+
+    def account_statuses(self, account_id, limit=40):
+        self.account_status_calls += 1
+        return list(self._statuses)[:limit]
 
 
 class FakeRunner:
@@ -309,3 +318,58 @@ def test_demo_post_keeps_source_in_alt_text_only(tmp_path):
     bot._publish_demo(artifact, post=True)
     assert "repeat 36 [fd 50 rt 10]" not in client.status_posts[0][0]
     assert "repeat 36 [fd 50 rt 10]" in client.media_posts[0][2]["description"]
+
+
+def test_bot_sync_engagement_and_publish_records_lineage(tmp_path):
+    from logotron.llm_demo import DemoArtifact
+
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"mp4")
+    artifact = DemoArtifact(
+        title="Lineage Rosette",
+        commentary="Crisp neon rosette.",
+        source="repeat 12 [fd 50 rt 30]",
+        render_result=RenderResult(ok=True, video_path=video, duration_seconds=2.0, turtle_ops=48),
+        judge_score=8,
+        judge_reason="Balanced symmetry",
+        seed_family="mandala",
+        parent_ids=["seed_pool:3", "bot_post:1"],
+    )
+
+    db = Storage(":memory:")
+    client = FakeClient(
+        statuses=[
+            {"id": "post-1", "favourites_count": 5, "reblogs_count": 2, "replies_count": 1},
+            {"id": "other-post", "favourites_count": 99, "reblogs_count": 0, "replies_count": 0},
+        ]
+    )
+    cfg = Config(
+        api_base_url="https://gts.example",
+        access_token="tok",
+        db_path=":memory:",
+        feedback_sync_interval_min=30,
+    )
+    bot = Bot(cfg, storage=db, runner=FakeRunner(), client=client)
+    bot._publish_demo(artifact, post=True)
+
+    res = bot.maybe_sync_engagement()
+    assert res == {"fetched": 2, "updated": 1}
+    # Second call inside interval is throttled
+    assert bot.maybe_sync_engagement() is None
+    assert client.account_status_calls == 1
+
+    # Past interval syncs again
+    future = datetime.now(UTC) + timedelta(minutes=31)
+    assert bot.maybe_sync_engagement(now=future) == {"fetched": 2, "updated": 1}
+    assert client.account_status_calls == 2
+
+    posts = db.list_bot_posts()
+    assert len(posts) == 1
+    assert posts[0].favourites_count == 5
+    assert posts[0].reblogs_count == 2
+    assert posts[0].replies_count == 1
+    assert posts[0].judge_score == 8
+    assert posts[0].judge_notes == "Balanced symmetry"
+    assert posts[0].seed_family == "mandala"
+    assert posts[0].parent_ids == ["seed_pool:3", "bot_post:1"]
+    db.close()

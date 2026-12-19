@@ -337,3 +337,76 @@ def test_tournament_saves_runners_up_and_remixes_with_critique(tmp_path):
     assert "runnerup2" in prompt
     assert "Center is slightly dense" in prompt
     db.close()
+
+
+def test_favorites_few_shot_context_and_crossover_lineage(tmp_path):
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="text-model",
+        demo_candidates=1,
+        demo_crossover_probability=1.0,
+        feedback_few_shot_count=2,
+    )
+
+    class OkRunner:
+        def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"ok")
+            return RenderResult(
+                ok=True,
+                video_path=out,
+                blank=False,
+                seed=seed or 555,
+                frames=60,
+                duration_seconds=2.0,
+                turtle_ops=80,
+                metrics={"non_bg_ratio": 0.1, "bbox_width_ratio": 0.5, "bbox_height_ratio": 0.5, "unique_colors": 4, "bg_luminance": 0.09},
+            )
+
+    db = Storage(":memory:")
+    db.record_bot_post(
+        kind="demo",
+        status_id="p-fav",
+        title="Sunburst Lattice",
+        source="repeat 12 [fd 70 rt 30]",
+        judge_score=8,
+        judge_notes="Crisp radial spacing",
+        seed_family="sunburst",
+    )
+    db.update_bot_post_engagement("p-fav", favourites_count=4, reblogs_count=2, replies_count=1)
+    db.record_seed_candidate(
+        title="Hex Blossom",
+        source="repeat 6 [fd 90 rt 60]",
+        seed_label="Hex Blossom",
+        judge_score=8,
+        judge_reason="Strong outer frame",
+    )
+
+    prompts = []
+
+    def fake_chat(messages, *, model=None, temperature=0.9):
+        prompts.append(messages[-1]["content"])
+        return '{"title": "Hybrid Blossom", "commentary": "Crossbred mandala.", "code": "repeat 12 [fd 65 rt 30]"}'
+
+    gen = LlmDemoGenerator(cfg, OkRunner(), db)
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    keep_dir = tmp_path / "keep"
+    artifact = gen.generate_and_render(
+        tmp_path / "cross.mp4",
+        riff=True,
+        candidates=1,
+        keep_candidates_dir=keep_dir,
+    )
+    assert artifact.seed_family == "crossover"
+    assert len(artifact.parent_ids) == 2
+    assert "Crossbreed" in prompts[0]
+    assert "Parent A" in prompts[0]
+    assert "Parent B" in prompts[0]
+    assert "Audience favorites" in prompts[0]
+    assert "Sunburst Lattice" in prompts[0]
+    assert "4 favs, 2 boosts" in prompts[0]
+    assert (keep_dir / "tournament.json").is_file()
+    db.close()
