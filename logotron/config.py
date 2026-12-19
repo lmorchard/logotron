@@ -59,6 +59,8 @@ class Config:
     poll_interval_sec: int = 60
     allow_unlisted: bool = True
     reply_on_error: bool = True
+    mention_window_size: int = 5
+    mention_window_ttl_sec: float = 15.0
 
     # Periodic LLM demo & riff scheduler (OpenAI-compatible endpoint)
     llm_base_url: str = ""

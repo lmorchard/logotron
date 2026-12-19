@@ -463,6 +463,26 @@ class Storage:
             ).fetchone()
         return _parse_iso(row["ts"] if row else None)
 
+    def recent_submission_accts(self, limit: int = 10) -> list[tuple[str, datetime]]:
+        if limit <= 0:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT acct, created_at FROM submissions
+                WHERE length(trim(acct)) > 0
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        out: list[tuple[str, datetime]] = []
+        for r in reversed(rows):
+            dt = _parse_iso(r["created_at"])
+            if dt is not None:
+                out.append((str(r["acct"]).lower(), dt))
+        return out
+
     def last_bot_post_at(self) -> datetime | None:
         with self._lock:
             row = self._conn.execute(

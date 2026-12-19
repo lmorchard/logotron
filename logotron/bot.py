@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import tempfile
 import threading
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,14 @@ class Bot:
         self._in_flight_notifications: set[str] = set()
         self._in_flight_statuses: set[str] = set()
         self._demo_lock = threading.Lock()
+        self._rate_lock = threading.Lock()
+        win_size = max(0, int(config.mention_window_size))
+        self._recent_reply_window: deque[tuple[str, datetime]] = deque(
+            maxlen=max(1, win_size)
+        )
+        if win_size > 0 and config.mention_window_ttl_sec > 0:
+            for prev_acct, prev_ts in self.storage.recent_submission_accts(limit=win_size):
+                self._recent_reply_window.append((prev_acct.lower(), prev_ts))
         self._account_id: str | None = None
         self._last_feedback_sync_at: datetime | None = None
 
@@ -98,6 +107,38 @@ class Bot:
             )
         return self._client
 
+    def _check_and_record_rate_limit(
+        self,
+        acct: str,
+        *,
+        now: datetime | None = None,
+        record: bool = True,
+    ) -> bool:
+        win_size = int(self.config.mention_window_size)
+        ttl_sec = float(self.config.mention_window_ttl_sec)
+        if win_size <= 0 or ttl_sec <= 0 or not acct:
+            return False
+
+        acct_norm = acct.strip().lower()
+        now = now or datetime.now(UTC)
+        cutoff = now - timedelta(seconds=ttl_sec)
+
+        with self._rate_lock:
+            active = [
+                (entry_acct, ts)
+                for entry_acct, ts in self._recent_reply_window
+                if ts > cutoff
+            ]
+            if record:
+                self._recent_reply_window.clear()
+                self._recent_reply_window.extend(active[-win_size:])
+            in_window = any(entry_acct == acct_norm for entry_acct, _ in active[-win_size:])
+            if in_window:
+                return True
+            if record:
+                self._recent_reply_window.append((acct_norm, now))
+            return False
+
     def handle_notification(
         self,
         notification: dict[str, Any],
@@ -105,6 +146,7 @@ class Bot:
         dry_run: bool = False,
         output_path: Path | None = None,
         is_html: bool = True,
+        now: datetime | None = None,
     ) -> dict[str, Any]:
         nid = str(notification.get("id", ""))
         status = notification.get("status") or {}
@@ -147,6 +189,7 @@ class Bot:
                 dry_run=dry_run,
                 output_path=output_path,
                 is_html=is_html,
+                now=now,
             )
         finally:
             if not dry_run:
@@ -166,6 +209,7 @@ class Bot:
         dry_run: bool,
         output_path: Path | None,
         is_html: bool,
+        now: datetime | None = None,
     ) -> dict[str, Any]:
 
         if notification.get("type") != "mention":
@@ -192,6 +236,18 @@ class Bot:
         )
         if not parsed.has_trigger:
             return {"action": "ignored", "reason": "no_logo_trigger"}
+
+        if acct and self._check_and_record_rate_limit(acct, now=now, record=not dry_run):
+            self.logger.info(
+                "Rate-limiting mention id=%s status=%s acct=%s",
+                nid,
+                status_id,
+                acct,
+            )
+            if not dry_run and nid:
+                self.storage.record_notification(nid, status_id, "rate_limited")
+                self._safe_dismiss(nid)
+            return {"action": "rate_limited", "reason": "user_rate_limited", "acct": acct}
 
         if not parsed.source:
             reply_text = f"@{acct} 🐢 I saw #logo, but couldn't find any Logo code in your post!"

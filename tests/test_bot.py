@@ -373,3 +373,95 @@ def test_bot_sync_engagement_and_publish_records_lineage(tmp_path):
     assert posts[0].seed_family == "mandala"
     assert posts[0].parent_ids == ["seed_pool:3", "bot_post:1"]
     db.close()
+
+
+def test_rate_limit_blocks_rapid_repeat_and_clears_after_ttl():
+    cfg = Config(db_path=":memory:", mention_window_size=5, mention_window_ttl_sec=15.0)
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=True)
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    t0 = datetime.now(UTC)
+    r1 = bot.handle_notification(_mention_notif(nid="n1", sid="s1", acct="alice"), now=t0)
+    assert r1["action"] == "replied"
+    assert len(runner.calls) == 1
+
+    # Spam within TTL is rate-limited, recorded, and dismissed without rendering
+    r2 = bot.handle_notification(
+        _mention_notif(nid="n2", sid="s2", acct="alice"),
+        now=t0 + timedelta(seconds=5),
+    )
+    assert r2["action"] == "rate_limited"
+    assert len(runner.calls) == 1
+    assert db.is_notification_processed("n2")
+    assert client.dismissed == ["n1", "n2"]
+
+    # After TTL expires, Alice is admitted again
+    r3 = bot.handle_notification(
+        _mention_notif(nid="n3", sid="s3", acct="alice"),
+        now=t0 + timedelta(seconds=16),
+    )
+    assert r3["action"] == "replied"
+    assert len(runner.calls) == 2
+    db.close()
+
+
+def test_rate_limit_sliding_window_evicts_after_n_other_users():
+    cfg = Config(db_path=":memory:", mention_window_size=2, mention_window_ttl_sec=60.0)
+    db = Storage(":memory:")
+    client = FakeClient()
+    runner = FakeRunner(ok=True)
+    bot = Bot(cfg, storage=db, runner=runner, client=client)
+
+    t0 = datetime.now(UTC)
+    assert bot.handle_notification(_mention_notif(nid="n1", sid="s1", acct="alice"), now=t0)["action"] == "replied"
+    assert bot.handle_notification(_mention_notif(nid="n2", sid="s2", acct="alice"), now=t0 + timedelta(seconds=1))["action"] == "rate_limited"
+    assert bot.handle_notification(_mention_notif(nid="n3", sid="s3", acct="bob"), now=t0 + timedelta(seconds=2))["action"] == "replied"
+    assert bot.handle_notification(_mention_notif(nid="n4", sid="s4", acct="carol"), now=t0 + timedelta(seconds=3))["action"] == "replied"
+
+    # Window of size 2 now holds [bob, carol], so alice is evicted even inside 60s TTL
+    assert bot.handle_notification(_mention_notif(nid="n5", sid="s5", acct="alice"), now=t0 + timedelta(seconds=4))["action"] == "replied"
+    assert len(runner.calls) == 4
+    db.close()
+
+
+def test_rate_limit_concurrent_mentions_from_same_user_only_admit_one():
+    import threading
+    import time
+
+    class SlowRunner(FakeRunner):
+        def render(self, source, output_path, *, work_dir=None):
+            time.sleep(0.1)
+            return super().render(source, output_path, work_dir=work_dir)
+
+    cfg = Config(db_path=":memory:", mention_window_size=5, mention_window_ttl_sec=15.0)
+    bot = Bot(cfg, storage=Storage(":memory:"), runner=SlowRunner(), client=FakeClient())
+    results = []
+
+    def worker(idx):
+        results.append(
+            bot.handle_notification(_mention_notif(nid=f"n-{idx}", sid=f"s-{idx}", acct="alice"))
+        )
+
+    t1 = threading.Thread(target=worker, args=(1,))
+    t2 = threading.Thread(target=worker, args=(2,))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert sorted(r["action"] for r in results) == ["rate_limited", "replied"]
+
+
+def test_rate_limit_window_seeds_from_storage_on_restart():
+    cfg = Config(db_path=":memory:", mention_window_size=5, mention_window_ttl_sec=15.0)
+    db = Storage(":memory:")
+    bot1 = Bot(cfg, storage=db, runner=FakeRunner(), client=FakeClient())
+    assert bot1.handle_notification(_mention_notif(nid="n1", sid="s1", acct="alice"))["action"] == "replied"
+
+    # Simulate process restart on same Storage
+    bot2 = Bot(cfg, storage=db, runner=FakeRunner(), client=FakeClient())
+    res = bot2.handle_notification(_mention_notif(nid="n2", sid="s2", acct="alice"))
+    assert res["action"] == "rate_limited"
+    db.close()
