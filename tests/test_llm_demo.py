@@ -266,3 +266,74 @@ def test_png_tournament_vision_judge_replays_seed_and_keeps_artifacts(tmp_path):
     assert (keep_dir / "tournament.json").is_file()
     assert (keep_dir / "cand_02.png").is_file()
     assert (keep_dir / "cand_02.logo").is_file()
+
+
+def test_tournament_saves_runners_up_and_remixes_with_critique(tmp_path):
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="text-model",
+        vision_model="vision-model",
+        demo_candidates=2,
+        demo_min_judge_score=6,
+    )
+
+    class OkRunner:
+        def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"ok")
+            return RenderResult(
+                ok=True,
+                video_path=out,
+                blank=False,
+                seed=seed or 777,
+                frames=60,
+                duration_seconds=2.0,
+                turtle_ops=100,
+                metrics={
+                    "non_bg_ratio": 0.08,
+                    "bbox_width_ratio": 0.5,
+                    "bbox_height_ratio": 0.5,
+                    "unique_colors": 5,
+                    "bg_luminance": 0.09,
+                },
+            )
+
+    db = Storage(":memory:")
+    code_iter = iter(
+        [
+            '{"code": "repeat 10 [fd 80 rt 36] ; win1"}',
+            '{"code": "repeat 12 [fd 90 rt 30] ; runnerup2"}',
+            '{"code": "repeat 16 [fd 70 rt 22.5] ; remixed"}',
+        ]
+    )
+    prompts_seen = []
+
+    def fake_chat(messages, *, model=None, temperature=0.9):
+        if model == "vision-model":
+            return (
+                '{"scores": [{"candidate": 1, "score": 9, "reason": "Super crisp"}, '
+                '{"candidate": 2, "score": 7, "reason": "Center is slightly dense"}], '
+                '"winner": 1, "runners_up": [2], '
+                '"title": "Crisp Decagon", "commentary": "A crisp geometric burst."}'
+            )
+        prompts_seen.append(messages[-1]["content"])
+        return next(code_iter)
+
+    gen = LlmDemoGenerator(cfg, OkRunner(), db)
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    gen.generate_and_render(tmp_path / "t1.mp4", riff=False, candidates=2)
+    pool = db.list_seed_pool()
+    assert len(pool) == 1
+    assert "runnerup2" in pool[0].source
+    assert pool[0].judge_reason == "Center is slightly dense"
+
+    # Next riff picks from seed_pool when no user submissions or examples override
+    gen.generate_and_render(tmp_path / "t2.mp4", riff=True, candidates=1)
+    # Force-check prompt builder directly for runner_up coaching text
+    prompt = gen._build_code_prompt(seed_entry=pool[0])
+    assert "runnerup2" in prompt
+    assert "Center is slightly dense" in prompt
+    db.close()

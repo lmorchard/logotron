@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -30,6 +31,18 @@ class Submission:
     succeeded: bool
     error: str
     duration_sec: float
+    created_at: str
+
+
+@dataclass
+class SeedEntry:
+    id: int
+    title: str
+    source: str
+    seed_label: str
+    judge_score: int
+    judge_reason: str
+    times_used: int
     created_at: str
 
 
@@ -78,6 +91,17 @@ class Storage:
                     title TEXT DEFAULT '',
                     source TEXT NOT NULL,
                     riff_of_submission_id INTEGER,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS seed_pool (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT DEFAULT '',
+                    source TEXT UNIQUE NOT NULL,
+                    seed_label TEXT DEFAULT '',
+                    judge_score INTEGER NOT NULL,
+                    judge_reason TEXT DEFAULT '',
+                    times_used INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
                 """
@@ -229,3 +253,102 @@ class Storage:
                 "SELECT MAX(created_at) AS ts FROM bot_posts"
             ).fetchone()
         return _parse_iso(row["ts"] if row else None)
+
+    def record_seed_candidate(
+        self,
+        *,
+        title: str,
+        source: str,
+        seed_label: str,
+        judge_score: int,
+        judge_reason: str = "",
+        max_entries: int = 24,
+    ) -> int:
+        normalized = source.strip()
+        if not normalized:
+            return 0
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO seed_pool
+                    (title, source, seed_label, judge_score, judge_reason, times_used, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT(source) DO UPDATE SET
+                    title = excluded.title,
+                    seed_label = excluded.seed_label,
+                    judge_score = MAX(seed_pool.judge_score, excluded.judge_score),
+                    judge_reason = CASE
+                        WHEN excluded.judge_score >= seed_pool.judge_score
+                        THEN excluded.judge_reason
+                        ELSE seed_pool.judge_reason
+                    END
+                """,
+                (title, normalized, seed_label, int(judge_score), judge_reason, _utc_now_iso()),
+            )
+            row = self._conn.execute(
+                "SELECT id FROM seed_pool WHERE source = ?",
+                (normalized,),
+            ).fetchone()
+            row_id = int(row["id"]) if row else 0
+            if max_entries > 0:
+                self._conn.execute(
+                    """
+                    DELETE FROM seed_pool
+                    WHERE id NOT IN (
+                        SELECT id FROM seed_pool
+                        ORDER BY judge_score DESC, id DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (max_entries,),
+                )
+            return row_id
+
+    def list_seed_pool(self, limit: int = 24) -> list[SeedEntry]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT id, title, source, seed_label, judge_score, judge_reason, times_used, created_at
+                FROM seed_pool
+                ORDER BY judge_score DESC, id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [
+            SeedEntry(
+                id=int(r["id"]),
+                title=str(r["title"]),
+                source=str(r["source"]),
+                seed_label=str(r["seed_label"]),
+                judge_score=int(r["judge_score"]),
+                judge_reason=str(r["judge_reason"]),
+                times_used=int(r["times_used"]),
+                created_at=str(r["created_at"]),
+            )
+            for r in rows
+        ]
+
+    def pick_seed_candidate(self, *, exclude_ids: set[int] | None = None) -> SeedEntry | None:
+        with self._lock, self._conn:
+            entries = self.list_seed_pool(limit=50)
+            if exclude_ids:
+                entries = [e for e in entries if e.id not in exclude_ids]
+            if not entries:
+                return None
+            weights = [max(0.1, float(e.judge_score)) * (0.5 ** e.times_used) for e in entries]
+            chosen = random.choices(entries, weights=weights, k=1)[0]
+            self._conn.execute(
+                "UPDATE seed_pool SET times_used = times_used + 1 WHERE id = ?",
+                (chosen.id,),
+            )
+            return SeedEntry(
+                id=chosen.id,
+                title=chosen.title,
+                source=chosen.source,
+                seed_label=chosen.seed_label,
+                judge_score=chosen.judge_score,
+                judge_reason=chosen.judge_reason,
+                times_used=chosen.times_used + 1,
+                created_at=chosen.created_at,
+            )

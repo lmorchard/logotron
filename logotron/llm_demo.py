@@ -16,7 +16,7 @@ import httpx
 from .config import Config
 from .logo_runner import LogoRunner, RenderResult, evaluate_pixel_gate
 from .parser import sanitize_title
-from .storage import Storage, Submission
+from .storage import SeedEntry, Storage, Submission
 
 THEME_SEEDS = [
     "spirograph / hypotrochoid curves with shifting palette",
@@ -102,9 +102,11 @@ Respond ONLY with a JSON object matching this exact shape:
     {"candidate": 1, "score": 7, "reason": "Crisp 7-fold radial symmetry with good contrast"}
   ],
   "winner": 1,
+  "runners_up": [2],
   "title": "Short Visual Title",
   "commentary": "One brief sentence describing what is actually visible in the winning sketch."
-}"""
+}
+("runners_up" is an optional list of other strong candidate numbers worth keeping as future remix seeds.)"""
 
 
 @dataclass
@@ -259,41 +261,81 @@ class LlmDemoGenerator:
         riff: bool | None,
         used_themes: set[str],
         used_examples: set[str],
-    ) -> tuple[str, str, Submission | None, tuple[str, str] | None, str | None]:
+        used_seed_ids: set[int] | None = None,
+    ) -> tuple[str, str, Submission | None, SeedEntry | None, tuple[str, str] | None, str | None]:
         want_riff = riff is True or (
             riff is None and random.random() < self.config.demo_riff_probability
         )
         if want_riff:
             user_sub = self.storage.pick_riff_candidate() if self.storage is not None else None
+            seed_entry = (
+                self.storage.pick_seed_candidate(exclude_ids=used_seed_ids)
+                if self.storage is not None
+                else None
+            )
             examples = load_example_seeds()
             fresh_examples = [ex for ex in examples if ex[0] not in used_examples]
             pool_examples = fresh_examples or examples
-            if user_sub is not None and (not pool_examples or random.random() < 0.45):
-                return ("riff_user", user_sub.title or user_sub.acct, user_sub, None, None)
+
+            sources: list[str] = []
+            if seed_entry is not None:
+                sources.append("seed_pool")
+            if user_sub is not None:
+                sources.append("user_sub")
             if pool_examples:
-                ex = random.choice(pool_examples)
-                used_examples.add(ex[0])
-                return ("riff_example", ex[0], None, ex, None)
+                sources.append("example")
+
+            if sources:
+                chosen_source = random.choice(sources)
+                if chosen_source == "seed_pool" and seed_entry is not None:
+                    if used_seed_ids is not None:
+                        used_seed_ids.add(seed_entry.id)
+                    label = seed_entry.title or seed_entry.seed_label or f"seed-{seed_entry.id}"
+                    return ("riff_runner_up", label, None, seed_entry, None, None)
+                if chosen_source == "user_sub" and user_sub is not None:
+                    return ("riff_user", user_sub.title or user_sub.acct, user_sub, None, None, None)
+                if pool_examples:
+                    ex = random.choice(pool_examples)
+                    used_examples.add(ex[0])
+                    return ("riff_example", ex[0], None, None, ex, None)
 
         fresh_themes = [t for t in THEME_SEEDS if t not in used_themes]
         theme = random.choice(fresh_themes or THEME_SEEDS)
         used_themes.add(theme)
-        return ("original", theme, None, None, theme)
+        return ("original", theme, None, None, None, theme)
 
     def _build_code_prompt(
         self,
         *,
         riff_candidate: Submission | None = None,
+        seed_entry: SeedEntry | None = None,
         example_seed: tuple[str, str] | None = None,
         theme: str | None = None,
     ) -> str:
+        if seed_entry is not None:
+            label = seed_entry.title or seed_entry.seed_label or "runner-up sketch"
+            critique = (
+                f'\nJudge feedback to build on: "{seed_entry.judge_reason}"\n'
+                if seed_entry.judge_reason
+                else "\n"
+            )
+            return (
+                f'Create an inventive remix/riff on this strong runner-up Logo sketch "{label}" '
+                f"(scored {seed_entry.judge_score}/10):\n\n"
+                f"```logo\n{seed_entry.source}\n```\n"
+                f"{critique}"
+                "Keep what works visually, address or elevate what the judge noted, and push the "
+                "symmetry, color palette, layering, or spacing further on a dark canvas.\n"
+                'Reply ONLY with JSON: {"code": "..."}'
+            )
+
         if riff_candidate is not None:
             title_hint = f' titled "{riff_candidate.title}"' if riff_candidate.title else ""
             return (
                 f"Create an inventive remix/riff on this Logo program{title_hint}:\n\n"
                 f"```logo\n{riff_candidate.source}\n```\n\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette or canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist.\n"
                 'Reply ONLY with JSON: {"code": "..."}'
             )
 
@@ -303,7 +345,7 @@ class LlmDemoGenerator:
                 f'Create an inventive remix/riff on the classic Logo program "{seed_title}":\n\n'
                 f"```logo\n{seed_source}\n```\n\n"
                 "Keep a recognizable visual kinship or motif, but transform it — try a fresh "
-                "symmetry, color palette or canvas ground, layering, pen size variation, or extra geometric twist.\n"
+                "symmetry, color palette or dark canvas ground, layering, pen size variation, or extra geometric twist.\n"
                 'Reply ONLY with JSON: {"code": "..."}'
             )
 
@@ -323,11 +365,13 @@ class LlmDemoGenerator:
         max_attempts: int,
         used_themes: set[str],
         used_examples: set[str],
+        used_seed_ids: set[int] | None = None,
     ) -> tuple[CandidateResult, str, str]:
-        mode, seed_label, riff_candidate, example_seed, theme = self._pick_seed(
+        mode, seed_label, riff_candidate, seed_entry, example_seed, theme = self._pick_seed(
             riff=riff,
             used_themes=used_themes,
             used_examples=used_examples,
+            used_seed_ids=used_seed_ids,
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": CODE_SYSTEM_PROMPT},
@@ -335,6 +379,7 @@ class LlmDemoGenerator:
                 "role": "user",
                 "content": self._build_code_prompt(
                     riff_candidate=riff_candidate,
+                    seed_entry=seed_entry,
                     example_seed=example_seed,
                     theme=theme,
                 ),
@@ -486,8 +531,18 @@ class LlmDemoGenerator:
         if winner_idx is not None and (winner_idx < 1 or winner_idx > len(items)):
             winner_idx = None
 
+        runners_up: list[int] = []
+        raw_runners = data.get("runners_up")
+        if isinstance(raw_runners, list):
+            for entry in raw_runners:
+                if isinstance(entry, (int, float, str)) and str(entry).isdigit():
+                    r_idx = int(entry)
+                    if 1 <= r_idx <= len(items) and r_idx != winner_idx and r_idx not in runners_up:
+                        runners_up.append(r_idx)
+
         return {
             "winner": winner_idx,
+            "runners_up": runners_up,
             "scores": scores_by_idx,
             "title": sanitize_title(str(data.get("title") or "Turtle Sketch")),
             "commentary": str(data.get("commentary") or "").strip(),
@@ -528,6 +583,7 @@ class LlmDemoGenerator:
         recent = self.storage.recent_post_titles(8) if self.storage else []
         used_themes: set[str] = set()
         used_examples: set[str] = set()
+        used_seed_ids: set[int] = set()
 
         def _run_in_dir(work_dir: Path) -> DemoArtifact:
             all_candidates: list[CandidateResult] = []
@@ -542,6 +598,7 @@ class LlmDemoGenerator:
                     max_attempts=max_attempts,
                     used_themes=used_themes,
                     used_examples=used_examples,
+                    used_seed_ids=used_seed_ids,
                 )
                 if cand.source:
                     (work_dir / f"cand_{idx:02d}.logo").write_text(
@@ -590,6 +647,20 @@ class LlmDemoGenerator:
                         winner = cand
                         title = verdict["title"]
                         commentary = verdict["commentary"]
+                        if self.storage is not None:
+                            flagged = set(verdict.get("runners_up") or [])
+                            for local_idx, r_cand in enumerate(survivors, start=1):
+                                if local_idx == w_local:
+                                    continue
+                                r_score = r_cand.judge_score or 0
+                                if r_score >= 7 or (local_idx in flagged and r_score >= 6):
+                                    self.storage.record_seed_candidate(
+                                        title="",
+                                        source=r_cand.source,
+                                        seed_label=r_cand.seed_label,
+                                        judge_score=r_score,
+                                        judge_reason=r_cand.judge_reason,
+                                    )
                     else:
                         raise RuntimeError(
                             f"Best candidate scored {score}/{self.config.demo_min_judge_score} "
