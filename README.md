@@ -1,6 +1,8 @@
 # logotron
 
-A Mastodon bot that executes Logo turtle-graphics programs in a sandboxed headless [`jslogo`](https://github.com/inexorabletash/jslogo) renderer and replies with an MP4 animation.
+![LogoTron robotic turtle avatar](assets/avatar.png)
+
+A Mastodon / GoToSocial bot that executes Logo turtle-graphics programs in a sandboxed headless [`jslogo`](https://github.com/inexorabletash/jslogo) renderer and replies with an MP4 animation.
 
 ## Architecture
 
