@@ -1,0 +1,11 @@
+repeat ${num_waves} [
+  localmake "w (repcount - 1)
+  localmake "m modulo :w 2
+  localmake "ps 1
+  if :m = 0 [localmake "ps 2]
+  localmake "c item (1 + modulo :w 4) [${pal_words}]
+  wave.band (-190 + :w * 38) ${amp} ${freq} (:w * ${phase_step}) 48 :ps :c
+]
+stamp.rosette ${mx} ${my} ${moon_petals} ${moon_sides} 46 2 "${c1}
+pu setxy ${mx} ${my} seth 0 pd setpensize 1 setpencolor "${c_ring} arc 360 58
+${fern_calls}

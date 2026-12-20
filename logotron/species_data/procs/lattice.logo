@@ -1,0 +1,84 @@
+; Lattice tile procedures
+
+to tile.truchet :cx :cy :s :orient :ps :col1 :col2
+  localmake "h (:s * 0.5)
+  localmake "r (:s * 0.5)
+  setpensize :ps
+  ifelse :orient = 0 [
+    setpencolor :col1
+    pu setxy (:cx - :h) (:cy + :h) seth 90 pd
+    arc 90 :r
+    setpencolor :col2
+    pu setxy (:cx + :h) (:cy - :h) seth 270 pd
+    arc 90 :r
+  ] [
+    setpencolor :col1
+    pu setxy (:cx + :h) (:cy + :h) seth 180 pd
+    arc 90 :r
+    setpencolor :col2
+    pu setxy (:cx - :h) (:cy - :h) seth 0 pd
+    arc 90 :r
+  ]
+end
+
+to tile.cross_diag :cx :cy :s :orient :ps :col1 :col2
+  localmake "h (:s * 0.46)
+  setpensize :ps
+  ifelse :orient = 0 [
+    setpencolor :col1
+    pu setxy (:cx - :h) (:cy - :h) pd setxy (:cx + :h) (:cy + :h)
+    setpencolor :col2
+    pu setxy (:cx - :h) (:cy + :h) pd setxy (:cx + :h) (:cy + :h)
+  ] [
+    setpencolor :col1
+    pu setxy (:cx - :h) (:cy + :h) pd setxy (:cx + :h) (:cy - :h)
+    setpencolor :col2
+    pu setxy (:cx - :h) (:cy - :h) pd setxy (:cx - :h) (:cy + :h)
+  ]
+end
+
+to tile.diamond :cx :cy :s :rot :ps :col1 :col2
+  localmake "h (:s * 0.42)
+  setpensize :ps
+  setpencolor :col1
+  pu setxy :cx (:cy + :h) pd
+  setxy (:cx + :h) :cy
+  setxy :cx (:cy - :h)
+  setxy (:cx - :h) :cy
+  setxy :cx (:cy + :h)
+  if :rot > 0 [
+    setpencolor :col2
+    localmake "m (:h * 0.45)
+    pu setxy (:cx - :m) (:cy - :m) pd
+    setxy (:cx + :m) (:cy - :m)
+    setxy (:cx + :m) (:cy + :m)
+    setxy (:cx - :m) (:cy + :m)
+    setxy (:cx - :m) (:cy - :m)
+  ]
+end
+
+to tile.isocube :cx :cy :r :ps :c1 :c2 :c3
+  setpensize :ps
+  localmake "dx (:r * 0.866)
+  localmake "dy (:r * 0.5)
+  setpencolor :c1
+  filled :c1 [
+    pu setxy :cx (:cy + :r) pd
+    setxy (:cx + :dx) (:cy + :dy)
+    setxy :cx :cy
+    setxy (:cx - :dx) (:cy + :dy)
+    setxy :cx (:cy + :r)
+  ]
+  setpencolor :c2
+  pu setxy :cx :cy pd
+  setxy (:cx - :dx) (:cy + :dy)
+  setxy (:cx - :dx) (:cy - :dy)
+  setxy :cx (:cy - :r)
+  setxy :cx :cy
+  setpencolor :c3
+  pu setxy :cx :cy pd
+  setxy (:cx + :dx) (:cy + :dy)
+  setxy (:cx + :dx) (:cy - :dy)
+  setxy :cx (:cy - :r)
+  setxy :cx :cy
+end

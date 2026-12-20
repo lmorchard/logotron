@@ -2,8 +2,16 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from string import Template
 from typing import Any
+
+SPECIES_DATA_DIR = Path(__file__).resolve().parent / "species_data"
+PROCS_DIR = SPECIES_DATA_DIR / "procs"
+TEMPLATES_DIR = SPECIES_DATA_DIR / "templates"
 
 CURATED_PALETTES: list[tuple[str, str, list[str]]] = [
     ("Deep Slate Neon", "#161822", ["cyan", "gold", "hotpink", "aquamarine"]),
@@ -23,278 +31,70 @@ SPECIES_NAMES: tuple[str, ...] = (
     "concentric",
 )
 
-# Individual jslogo helper procedures keyed by symbol so compiled programs
-# include only the procedures their composition actually calls.
-LOGO_PROCS: dict[str, str] = {
-    "stamp.bead": """to stamp.bead :cx :cy :r :isfilled :ps :col
-  setpencolor :col
-  setpensize :ps
-  pu setxy :cx :cy seth 0 pd
-  ifelse :isfilled > 0 [
-    filled :col [ arc 360 :r ]
-  ] [
-    arc 360 :r
-  ]
-end""",
-    "stamp.rosette": """to stamp.rosette :cx :cy :petals :sides :r :ps :col
-  setpencolor :col
-  setpensize :ps
-  localmake "step (:r * 2.4 / :sides)
-  repeat :petals [
-    pu setxy :cx :cy seth (repcount * 360 / :petals) pd
-    repeat :sides [
-      fd :step
-      rt (360 / :sides)
-    ]
-  ]
-end""",
-    "_fern.branch": """to _fern.branch :d :l :ang
-  if :d <= 0 [ stop ]
-  fd :l
-  lt :ang
-  _fern.branch (:d - 1) (:l * 0.72) :ang
-  rt (:ang * 2)
-  _fern.branch (:d - 1) (:l * 0.68) :ang
-  lt :ang
-  bk :l
-end""",
-    "stamp.fern": """to stamp.fern :cx :cy :hdg :d :l :ang :ps :col
-  setpencolor :col
-  setpensize :ps
-  pu setxy :cx :cy seth :hdg pd
-  _fern.branch :d :l :ang
-end""",
-    "center.rosette": """to center.rosette :cx :cy :petals :sides :r :ps :col
-  setpencolor :col
-  setpensize :ps
-  localmake "step (:r * 3.0 / :sides)
-  repeat :petals [
-    pu setxy :cx :cy seth (repcount * 360 / :petals) pd
-    repeat :sides [
-      fd :step
-      rt (360 / :sides)
-    ]
-  ]
-end""",
-    "ring.spacer": """to ring.spacer :cx :cy :r :ps :dbl :col
-  setpencolor :col
-  setpensize :ps
-  pu setxy :cx :cy seth 0 pd
-  arc 360 :r
-  if :dbl > 0 [
-    arc 360 (:r + 6)
-  ]
-end""",
-    "ring.necklace": """to ring.necklace :cx :cy :r :cnt :br :isfilled :ps :col
-  setpencolor :col
-  setpensize :ps
-  repeat :cnt [
-    localmake "i (repcount - 1)
-    localmake "ang (:i * 360 / :cnt)
-    pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth 0 pd
-    ifelse :isfilled > 0 [
-      filled :col [ arc 360 :br ]
-    ] [
-      arc 360 :br
-    ]
-  ]
-end""",
-    "ring.pinwheel": """to ring.pinwheel :cx :cy :r :cnt :arm :tilt :ps :col
-  setpencolor :col
-  setpensize :ps
-  repeat :cnt [
-    localmake "i (repcount - 1)
-    localmake "ang (:i * 360 / :cnt)
-    pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth (:ang + :tilt) pd
-    fd :arm
-    rt 135
-    fd (:arm * 0.45)
-  ]
-end""",
-    "ring.keystone": """to ring.keystone :cx :cy :r :cnt :depth :ps :col
-  setpencolor :col
-  setpensize :ps
-  localmake "da (360 / :cnt)
-  pu setxy (:cx + :r * sin 0) (:cy + :r * cos 0) pd
-  repeat :cnt [
-    localmake "i (repcount - 1)
-    localmake "a0 (:i * :da)
-    localmake "a1 (:a0 + :da * 0.5)
-    localmake "a2 ((:i + 1) * :da)
-    localmake "ro (:r + :depth)
-    setxy (:cx + :ro * sin :a0) (:cy + :ro * cos :a0)
-    setxy (:cx + :ro * sin :a1) (:cy + :ro * cos :a1)
-    setxy (:cx + :r * sin :a1) (:cy + :r * cos :a1)
-    setxy (:cx + :r * sin :a2) (:cy + :r * cos :a2)
-  ]
-end""",
-    "ring.sunburst": """to ring.sunburst :cx :cy :r :cnt :len :ps :col
-  setpencolor :col
-  setpensize :ps
-  repeat :cnt [
-    localmake "i (repcount - 1)
-    localmake "ang (:i * 360 / :cnt)
-    localmake "m modulo :i 2
-    ifelse :m = 0 [localmake "l :len] [localmake "l (:len * 0.52)]
-    pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth :ang pd
-    fd :l
-  ]
-end""",
-    "field.moire": """to field.moire :cx :cy :r :pts :step :ps :col
-  setpencolor :col
-  setpensize :ps
-  localmake "da (360 / :pts)
-  repeat :pts [
-    localmake "i (repcount - 1)
-    localmake "a1 (:i * :da)
-    localmake "j modulo (:i + :step) :pts
-    localmake "a2 (:j * :da)
-    pu setxy (:cx + :r * sin :a1) (:cy + :r * cos :a1) pd
-    setxy (:cx + :r * sin :a2) (:cy + :r * cos :a2)
-  ]
-end""",
-    "tile.truchet": """to tile.truchet :cx :cy :s :orient :ps :col1 :col2
-  localmake "h (:s * 0.5)
-  localmake "r (:s * 0.5)
-  setpensize :ps
-  ifelse :orient = 0 [
-    setpencolor :col1
-    pu setxy (:cx - :h) (:cy + :h) seth 90 pd
-    arc 90 :r
-    setpencolor :col2
-    pu setxy (:cx + :h) (:cy - :h) seth 270 pd
-    arc 90 :r
-  ] [
-    setpencolor :col1
-    pu setxy (:cx + :h) (:cy + :h) seth 180 pd
-    arc 90 :r
-    setpencolor :col2
-    pu setxy (:cx - :h) (:cy - :h) seth 0 pd
-    arc 90 :r
-  ]
-end""",
-    "tile.cross_diag": """to tile.cross_diag :cx :cy :s :orient :ps :col1 :col2
-  localmake "h (:s * 0.46)
-  setpensize :ps
-  ifelse :orient = 0 [
-    setpencolor :col1
-    pu setxy (:cx - :h) (:cy - :h) pd setxy (:cx + :h) (:cy + :h)
-    setpencolor :col2
-    pu setxy (:cx - :h) (:cy + :h) pd setxy (:cx + :h) (:cy + :h)
-  ] [
-    setpencolor :col1
-    pu setxy (:cx - :h) (:cy + :h) pd setxy (:cx + :h) (:cy - :h)
-    setpencolor :col2
-    pu setxy (:cx - :h) (:cy - :h) pd setxy (:cx - :h) (:cy + :h)
-  ]
-end""",
-    "tile.diamond": """to tile.diamond :cx :cy :s :rot :ps :col1 :col2
-  localmake "h (:s * 0.42)
-  setpensize :ps
-  setpencolor :col1
-  pu setxy :cx (:cy + :h) pd
-  setxy (:cx + :h) :cy
-  setxy :cx (:cy - :h)
-  setxy (:cx - :h) :cy
-  setxy :cx (:cy + :h)
-  if :rot > 0 [
-    setpencolor :col2
-    localmake "m (:h * 0.45)
-    pu setxy (:cx - :m) (:cy - :m) pd
-    setxy (:cx + :m) (:cy - :m)
-    setxy (:cx + :m) (:cy + :m)
-    setxy (:cx - :m) (:cy + :m)
-    setxy (:cx - :m) (:cy - :m)
-  ]
-end""",
-    "tile.isocube": """to tile.isocube :cx :cy :r :ps :c1 :c2 :c3
-  setpensize :ps
-  localmake "dx (:r * 0.866)
-  localmake "dy (:r * 0.5)
-  setpencolor :c1
-  filled :c1 [
-    pu setxy :cx (:cy + :r) pd
-    setxy (:cx + :dx) (:cy + :dy)
-    setxy :cx :cy
-    setxy (:cx - :dx) (:cy + :dy)
-    setxy :cx (:cy + :r)
-  ]
-  setpencolor :c2
-  pu setxy :cx :cy pd
-  setxy (:cx - :dx) (:cy + :dy)
-  setxy (:cx - :dx) (:cy - :dy)
-  setxy :cx (:cy - :r)
-  setxy :cx :cy
-  setpencolor :c3
-  pu setxy :cx :cy pd
-  setxy (:cx + :dx) (:cy + :dy)
-  setxy (:cx + :dx) (:cy - :dy)
-  setxy :cx (:cy - :r)
-  setxy :cx :cy
-end""",
-    "wave.band": """to wave.band :y0 :amp :freq :phase :steps :ps :col
-  setpencolor :col
-  setpensize :ps
-  localmake "dx (680 / :steps)
-  repeat (:steps + 1) [
-    localmake "i (repcount - 1)
-    localmake "x (-340 + :i * :dx)
-    localmake "y (:y0 + :amp * sin (:i * :freq + :phase))
-    ifelse :i = 0 [pu setxy :x :y pd] [setxy :x :y]
-  ]
-end""",
-    "totem.wing": """to totem.wing :y :span :h :ps :col
-  setpencolor :col
-  setpensize :ps
-  pu setxy 0 :y pd
-  setxy :span (:y + :h)
-  setxy (:span * 0.65) (:y + :h * 1.45)
-  setxy 0 (:y + :h * 0.55)
-  setxy (0 - :span * 0.65) (:y + :h * 1.45)
-  setxy (0 - :span) (:y + :h)
-  setxy 0 :y
-end""",
-    "ribbon.lissajous": """to ribbon.lissajous :ax :ay :fx :fy :phase :steps :node_every :node_r :ps_line :col_line :col_node
-  repeat (:steps + 1) [
-    localmake "i (repcount - 1)
-    localmake "t (:i * 360 / :steps)
-    localmake "x (:ax * sin (:fx * :t + :phase))
-    localmake "y (:ay * sin (:fy * :t))
-    ifelse :i = 0 [
-      pu setxy :x :y pd
-    ] [
-      setpencolor :col_line
-      setpensize :ps_line
-      setxy :x :y
-      localmake "m modulo :i :node_every
-      if :m = 0 [
-        stamp.bead :x :y :node_r 0 1 :col_node
-        pu setxy :x :y pd
-      ]
-    ]
-  ]
-end""",
-    "ribbon.chords": """to ribbon.chords :ax :ay :fx :fy :phase :steps :lag :ps :col
-  setpencolor :col
-  setpensize :ps
-  repeat :steps [
-    localmake "i (repcount - 1)
-    localmake "t1 (:i * 360 / :steps)
-    localmake "t2 ((:i + :lag) * 360 / :steps)
-    localmake "x1 (:ax * sin (:fx * :t1 + :phase))
-    localmake "y1 (:ay * sin (:fy * :t1))
-    localmake "x2 (:ax * sin (:fx * :t2 + :phase))
-    localmake "y2 (:ay * sin (:fy * :t2))
-    pu setxy :x1 :y1 pd
-    setxy :x2 :y2
-  ]
-end""",
-}
 
-PROC_DEPS: dict[str, tuple[str, ...]] = {
-    "stamp.fern": ("_fern.branch",),
-    "ribbon.lissajous": ("stamp.bead",),
-}
+def _parse_logo_procs(text: str) -> dict[str, str]:
+    procs: dict[str, str] = {}
+    current_name: str | None = None
+    current_lines: list[str] = []
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if current_name is None:
+            if not stripped or stripped.startswith(";"):
+                continue
+            m = re.match(r"^to\s+([^\s:]+)", stripped, re.IGNORECASE)
+            if m:
+                current_name = m.group(1)
+                current_lines = [raw_line.rstrip()]
+        else:
+            current_lines.append(raw_line.rstrip())
+            if stripped.lower() == "end":
+                procs[current_name] = "\n".join(current_lines)
+                current_name = None
+                current_lines = []
+    return procs
+
+
+@cache
+def load_logo_procs() -> dict[str, str]:
+    procs: dict[str, str] = {}
+    if PROCS_DIR.is_dir():
+        for path in sorted(PROCS_DIR.glob("*.logo")):
+            procs.update(_parse_logo_procs(path.read_text(encoding="utf-8")))
+    return procs
+
+
+@cache
+def _load_template(name: str) -> Template:
+    path = TEMPLATES_DIR / name
+    return Template(path.read_text(encoding="utf-8").strip())
+
+
+def _render_template(name: str, **kwargs: Any) -> str:
+    return _load_template(name).substitute(**kwargs)
+
+
+LOGO_PROCS: dict[str, str] = load_logo_procs()
+
+
+def _infer_proc_deps() -> dict[str, tuple[str, ...]]:
+    all_names = set(LOGO_PROCS)
+    deps: dict[str, tuple[str, ...]] = {}
+    for name, body in LOGO_PROCS.items():
+        # Skip the signature line ("to <name> ...") when scanning for calls
+        body_lines = body.splitlines()[1:]
+        body_text = "\n".join(body_lines)
+        called = [
+            other
+            for other in sorted(all_names)
+            if other != name and re.search(rf"(?<![\w.]){re.escape(other)}(?![\w.])", body_text)
+        ]
+        if called:
+            deps[name] = tuple(called)
+    return deps
+
+
+PROC_DEPS: dict[str, tuple[str, ...]] = _infer_proc_deps()
 
 CONCENTRIC_RINGS = ("ring.necklace", "ring.pinwheel", "ring.keystone", "ring.sunburst")
 
@@ -721,40 +521,19 @@ def compile_genome(genome: SpeciesGenome) -> str:
     if genome.species == "lattice":
         if genome.subtype == "isocubes":
             used_procs.add("tile.isocube")
-            rad = int(genome.params.get("rad", 38))
-            gap_pct = round(float(genome.params.get("gap_prob", 0.18)) * 100)
-            seed = int(genome.params.get("seed", 42))
             body.append(
-                "to lattice.isocubes :rad :gap :c1 :c2 :c3\n"
-                '  localmake "dx (:rad * 0.866)\n'
-                '  localmake "dy (:rad * 1.5)\n'
-                "  repeat 5 [\n"
-                '    localmake "r (repcount - 1)\n'
-                '    localmake "off 0\n'
-                '    localmake "rm modulo :r 2\n'
-                '    if :rm > 0 [localmake "off :dx]\n'
-                "    repeat 7 [\n"
-                '      localmake "c (repcount - 4)\n'
-                '      localmake "cx (:c * 2 * :dx + :off)\n'
-                '      localmake "cy ((:r - 2) * :dy)\n'
-                "      if (abs :cx) <= 310 [\n"
-                "        if (abs :cy) <= 220 [\n"
-                "          if (random 100) >= :gap [\n"
-                "            tile.isocube :cx :cy :rad 2 :c1 :c2 :c3\n"
-                "          ]\n"
-                "        ]\n"
-                "      ]\n"
-                "    ]\n"
-                "  ]\n"
-                "end"
+                _render_template(
+                    "lattice_isocubes.logo.tmpl",
+                    rad=int(genome.params.get("rad", 38)),
+                    gap_pct=round(float(genome.params.get("gap_prob", 0.18)) * 100),
+                    seed=int(genome.params.get("seed", 42)),
+                    c0=colors[0],
+                    c1=colors[1],
+                    c2=colors[2],
+                )
             )
-            body.append(f"(rerandom {seed})")
-            body.append(f"lattice.isocubes {rad} {gap_pct} {_q(colors[0])} {_q(colors[1])} {_q(colors[2])}")
         else:
             cell = int(genome.params.get("cell", 68))
-            ps = int(genome.params.get("ps", 2))
-            bias_pct = round(float(genome.params.get("checker_bias", 0.4)) * 100)
-            seed = int(genome.params.get("seed", 42))
             cols = max(5, 640 // cell)
             rows = max(4, 440 // cell)
             proc = f"tile.{genome.subtype}"
@@ -764,125 +543,131 @@ def compile_genome(genome: SpeciesGenome) -> str:
             fx = (cols * cell) / 2 + 10
             fy = (rows * cell) / 2 + 10
             body.append(
-                "to lattice.grid :cols :rows :cell :ps :bias :pal\n"
-                '  localmake "x0 (0 - (:cols - 1) * :cell / 2)\n'
-                '  localmake "y0 (0 - (:rows - 1) * :cell / 2)\n'
-                "  repeat :rows [\n"
-                '    localmake "r (repcount - 1)\n'
-                "    repeat :cols [\n"
-                '      localmake "c (repcount - 1)\n'
-                '      localmake "cx (:x0 + :c * :cell)\n'
-                '      localmake "cy (:y0 + :r * :cell)\n'
-                '      localmake "orient modulo (:r + :c) 2\n'
-                '      if (random 100) >= :bias [localmake "orient random 2]\n'
-                '      localmake "i1 (1 + modulo (:r + :c) 4)\n'
-                '      localmake "i2 (1 + modulo (:r + :c + 1) 4)\n'
-                f"      {proc} :cx :cy :cell :orient :ps (item :i1 :pal) (item :i2 :pal)\n"
-                "    ]\n"
-                "  ]\n"
-                "end"
+                _render_template(
+                    "lattice_grid.logo.tmpl",
+                    tile_proc=proc,
+                    cols=cols,
+                    rows=rows,
+                    cell=cell,
+                    ps=int(genome.params.get("ps", 2)),
+                    bias_pct=round(float(genome.params.get("checker_bias", 0.4)) * 100),
+                    seed=int(genome.params.get("seed", 42)),
+                    c_frame=colors[-1],
+                    fx=f"{fx:.1f}",
+                    fy=f"{fy:.1f}",
+                    nfx=f"{-fx:.1f}",
+                    nfy=f"{-fy:.1f}",
+                    pal_words=" ".join(colors[:4]),
+                )
             )
-            body.append(f"(rerandom {seed})")
-            body.append(f"setpencolor {_q(colors[-1])} setpensize 1")
-            body.append(
-                f"pu setxy {-fx:.1f} {-fy:.1f} pd setxy {fx:.1f} {-fy:.1f} "
-                f"setxy {fx:.1f} {fy:.1f} setxy {-fx:.1f} {fy:.1f} setxy {-fx:.1f} {-fy:.1f}"
-            )
-            pal_words = " ".join(colors[:4])
-            body.append(f"lattice.grid {cols} {rows} {cell} {ps} {bias_pct} [{pal_words}]")
 
     elif genome.species == "archipelago":
         nodes = genome.params.get("nodes", [])
         dbl = int(genome.params.get("ring_double", 0))
+        bridge_block = ""
         if nodes:
-            body.append(f"setpencolor {_q(colors[-1])} setpensize 1")
             first = nodes[0]
             pts = " ".join(f"setxy {int(n['cx'])} {int(n['cy'])}" for n in [*nodes[1:], first])
-            body.append(f"pu setxy {int(first['cx'])} {int(first['cy'])} pd {pts}")
-        body.append(
-            "to _ring :x :y :r :ps :c\n"
-            "  pu setxy :x :y seth 0 pd setpensize :ps setpencolor :c arc 360 :r\n"
-            "end"
-        )
+            bridge_block = (
+                f"setpencolor {_q(colors[-1])} setpensize 1\n"
+                f"pu setxy {int(first['cx'])} {int(first['cy'])} pd {pts}"
+            )
+        col_lines: list[str] = []
         for t_idx, node in enumerate(nodes, start=1):
             cx, cy, r = int(node["cx"]), int(node["cy"]), int(node["r"])
             c_main = colors[(t_idx - 1) % len(colors)]
             c_ring = colors[t_idx % len(colors)]
-            body.append(f"setturtle {t_idx} ht")
+            col_lines.append(f"setturtle {t_idx} ht")
             if node.get("kind") == "fern":
                 used_procs.add("stamp.fern")
-                body.append(
+                col_lines.append(
                     f"stamp.fern {cx} {cy - 22} 12 5 {int(node.get('fern_len', 22))} "
                     f"{int(node.get('fern_ang', 25))} 2 {_q(c_main)}"
                 )
             else:
                 used_procs.add("stamp.rosette")
-                body.append(
+                col_lines.append(
                     f"stamp.rosette {cx} {cy} {int(node.get('petals', 8))} {int(node.get('sides', 5))} "
                     f"{int(r * 0.65)} 2 {_q(c_main)}"
                 )
-            body.append(f"_ring {cx} {cy} {r} 1 {_q(c_ring)}")
+            col_lines.append(f"_ring {cx} {cy} {r} 1 {_q(c_ring)}")
             if dbl:
-                body.append(f"_ring {cx} {cy} {r + 9} 1 {_q(c_main)}")
+                col_lines.append(f"_ring {cx} {cy} {r + 9} 1 {_q(c_main)}")
+        body.append(
+            _render_template(
+                "archipelago.logo.tmpl",
+                bridge_block=bridge_block,
+                colony_calls="\n".join(col_lines),
+            )
+        )
 
     elif genome.species == "horizon":
         used_procs.update({"wave.band", "stamp.rosette", "stamp.fern"})
-        num_waves = int(genome.params.get("num_waves", 7))
-        freq = int(genome.params.get("freq", 12))
-        amp = int(genome.params.get("amp", 26))
-        phase_step = int(genome.params.get("phase_step", 32))
-        pal_words = " ".join(colors[:4])
-        body.append(
-            f"repeat {num_waves} [\n"
-            f'  localmake "w (repcount - 1)\n'
-            f'  localmake "m modulo :w 2\n'
-            f'  localmake "ps 1\n'
-            f'  if :m = 0 [localmake "ps 2]\n'
-            f'  localmake "c item (1 + modulo :w 4) [{pal_words}]\n'
-            f"  wave.band (-190 + :w * 38) {amp} {freq} (:w * {phase_step}) 48 :ps :c\n"
-            f"]"
+        fern_calls = "\n".join(
+            f"stamp.fern {int(f['x'])} -230 {int(f['hdg'])} 5 {int(f['len'])} {int(f['ang'])} 2 {_q(colors[2])}"
+            for f in genome.params.get("ferns", [])
         )
-        mx = int(genome.params.get("moon_x", 185))
-        my = int(genome.params.get("moon_y", 145))
         body.append(
-            f"stamp.rosette {mx} {my} {int(genome.params.get('moon_petals', 9))} "
-            f"{int(genome.params.get('moon_sides', 5))} 46 2 {_q(colors[1])}"
-        )
-        body.append(f"pu setxy {mx} {my} seth 0 pd setpensize 1 setpencolor {_q(colors[-1])} arc 360 58")
-        for f in genome.params.get("ferns", []):
-            body.append(
-                f"stamp.fern {int(f['x'])} -230 {int(f['hdg'])} 5 {int(f['len'])} {int(f['ang'])} 2 {_q(colors[2])}"
+            _render_template(
+                "horizon.logo.tmpl",
+                num_waves=int(genome.params.get("num_waves", 7)),
+                amp=int(genome.params.get("amp", 26)),
+                freq=int(genome.params.get("freq", 12)),
+                phase_step=int(genome.params.get("phase_step", 32)),
+                pal_words=" ".join(colors[:4]),
+                mx=int(genome.params.get("moon_x", 185)),
+                my=int(genome.params.get("moon_y", 145)),
+                moon_petals=int(genome.params.get("moon_petals", 9)),
+                moon_sides=int(genome.params.get("moon_sides", 5)),
+                c1=colors[1],
+                c_ring=colors[-1],
+                fern_calls=fern_calls,
             )
+        )
 
     elif genome.species == "totem":
         used_procs.update({"totem.wing", "stamp.bead", "stamp.fern"})
-        body.append(f"setpencolor {_q(colors[-1])} setpensize 1 pu setxy 0 -240 pd setxy 0 240")
+        tier_lines: list[str] = []
         for idx, tier in enumerate(genome.params.get("tiers", [])):
             col = colors[idx % len(colors)]
             bead_col = colors[(idx + 1) % len(colors)]
-            body.append(f"totem.wing {int(tier['y'])} {int(tier['span'])} {int(tier['h'])} 2 {_q(col)}")
-            body.append(f"stamp.bead 0 {int(tier['y']) + 20} {int(tier['bead_r'])} {idx % 2} 2 {_q(bead_col)}")
+            tier_lines.append(f"totem.wing {int(tier['y'])} {int(tier['span'])} {int(tier['h'])} 2 {_q(col)}")
+            tier_lines.append(
+                f"stamp.bead 0 {int(tier['y']) + 20} {int(tier['bead_r'])} {idx % 2} 2 {_q(bead_col)}"
+            )
         tilt = int(genome.params.get("fern_tilt", 18))
-        flen = int(genome.params.get("fern_len", 26))
-        fang = int(genome.params.get("fern_ang", 24))
-        body.append(f"stamp.fern -210 -210 {tilt} 5 {flen} {fang} 2 {_q(colors[1])}")
-        body.append(f"stamp.fern 210 -210 {-tilt} 5 {flen} {fang} 2 {_q(colors[1])}")
+        body.append(
+            _render_template(
+                "totem.logo.tmpl",
+                c_axis=colors[-1],
+                tier_calls="\n".join(tier_lines),
+                tilt=tilt,
+                neg_tilt=-tilt,
+                flen=int(genome.params.get("fern_len", 26)),
+                fang=int(genome.params.get("fern_ang", 24)),
+                c_fern=colors[1],
+            )
+        )
 
     elif genome.species == "ribbon":
         used_procs.update({"ribbon.chords", "ribbon.lissajous"})
-        fx = int(genome.params.get("fx", 3))
-        fy = int(genome.params.get("fy", 4))
         phase = int(genome.params.get("phase", 45))
-        steps = int(genome.params.get("steps", 96))
-        lag = int(genome.params.get("lag", 14))
-        node_every = int(genome.params.get("node_every", 6))
-        node_r = int(genome.params.get("node_r", 7))
-        body.append(f"ribbon.chords 310 215 {fx} {fy} {phase} {steps} {lag} 1 {_q(colors[2])}")
         body.append(
-            f"ribbon.lissajous 310 215 {fx} {fy} {phase} {steps} {node_every} {node_r} 2 {_q(colors[0])} {_q(colors[1])}"
-        )
-        body.append(
-            f"ribbon.lissajous 240 165 {fx} {fy} {phase + 25} 72 8 5 1 {_q(colors[3])} {_q(colors[0])}"
+            _render_template(
+                "ribbon.logo.tmpl",
+                fx=int(genome.params.get("fx", 3)),
+                fy=int(genome.params.get("fy", 4)),
+                phase=phase,
+                phase2=phase + 25,
+                steps=int(genome.params.get("steps", 96)),
+                lag=int(genome.params.get("lag", 14)),
+                node_every=int(genome.params.get("node_every", 6)),
+                node_r=int(genome.params.get("node_r", 7)),
+                c0=colors[0],
+                c1=colors[1],
+                c2=colors[2],
+                c3=colors[3],
+            )
         )
 
     else:  # concentric

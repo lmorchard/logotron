@@ -1,0 +1,24 @@
+to lattice.isocubes :rad :gap :c1 :c2 :c3
+  localmake "dx (:rad * 0.866)
+  localmake "dy (:rad * 1.5)
+  repeat 5 [
+    localmake "r (repcount - 1)
+    localmake "off 0
+    localmake "rm modulo :r 2
+    if :rm > 0 [localmake "off :dx]
+    repeat 7 [
+      localmake "c (repcount - 4)
+      localmake "cx (:c * 2 * :dx + :off)
+      localmake "cy ((:r - 2) * :dy)
+      if (abs :cx) <= 310 [
+        if (abs :cy) <= 220 [
+          if (random 100) >= :gap [
+            tile.isocube :cx :cy :rad 2 :c1 :c2 :c3
+          ]
+        ]
+      ]
+    ]
+  ]
+end
+(rerandom ${seed})
+lattice.isocubes ${rad} ${gap_pct} "${c0} "${c1} "${c2}
