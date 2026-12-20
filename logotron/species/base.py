@@ -9,7 +9,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-SPECIES_DATA_DIR = Path(__file__).resolve().parent.parent / "species_data"
+SPECIES_DATA_DIR = Path(__file__).resolve().parent / "data"
 PROCS_DIR = SPECIES_DATA_DIR / "procs"
 TEMPLATES_DIR = SPECIES_DATA_DIR / "templates"
 

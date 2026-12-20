@@ -9,5 +9,5 @@ __pycache__/
 output/
 out/
 tmp/
-data/
+/data/
 log/
