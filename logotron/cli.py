@@ -141,6 +141,7 @@ def _cmd_demo(args: argparse.Namespace, config: Config) -> int:
         post=args.post,
         output_path=output_path,
         candidates=args.candidates,
+        genome_candidates=args.genome_candidates,
         keep_candidates_dir=Path(args.keep_candidates) if args.keep_candidates else None,
         judge_prompt_path=Path(args.judge_prompt) if args.judge_prompt else None,
     )
@@ -210,6 +211,7 @@ def _cmd_stats(args: argparse.Namespace, config: Config) -> int:
         "seed_pool": [
             {
                 "id": s.id,
+                "species": s.species,
                 "seed_label": s.seed_label,
                 "judge_score": s.judge_score,
                 "judge_reason": s.judge_reason,
@@ -352,6 +354,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--original", action="store_true", help="Force an original sketch")
     p_demo.add_argument("--post", action="store_true", help="Actually post the demo to Mastodon")
     p_demo.add_argument("--candidates", type=int, help="Number of PNG tournament candidates")
+    p_demo.add_argument("--genome-candidates", type=int, help="Number of zero-LLM species genome candidates")
     p_demo.add_argument("--keep-candidates", help="Directory to save candidate .logo/.png + tournament.json")
     p_demo.add_argument("--vision-model", help="Override LOGOTRON_VISION_MODEL")
     p_demo.add_argument("--judge-prompt", help="Path to custom judge rubric prompt file")

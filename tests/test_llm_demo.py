@@ -410,3 +410,73 @@ def test_favorites_few_shot_context_and_crossover_lineage(tmp_path):
     assert "4 favs, 2 boosts" in prompts[0]
     assert (keep_dir / "tournament.json").is_file()
     db.close()
+
+
+def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path):
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="text-model",
+        vision_model="vision-model",
+        demo_candidates=4,
+        demo_genome_candidates=2,
+        demo_min_judge_score=6,
+    )
+
+    class OkRunner:
+        def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"ok")
+            return RenderResult(
+                ok=True,
+                video_path=out,
+                blank=False,
+                seed=seed or 42,
+                frames=60,
+                duration_seconds=2.0,
+                turtle_ops=120,
+                metrics={
+                    "non_bg_ratio": 0.11,
+                    "bbox_width_ratio": 0.65,
+                    "bbox_height_ratio": 0.65,
+                    "unique_colors": 5,
+                    "bg_luminance": 0.09,
+                },
+            )
+
+    code_calls = 0
+
+    def fake_chat(messages, *, model=None, temperature=0.9):
+        nonlocal code_calls
+        if model == "vision-model":
+            return (
+                '{"scores": ['
+                '{"candidate": 1, "score": 8, "reason": "Great lattice"}, '
+                '{"candidate": 2, "score": 6, "reason": "Nice wave"}, '
+                '{"candidate": 3, "score": 5, "reason": "Okay"}, '
+                '{"candidate": 4, "score": 5, "reason": "Okay"}'
+                '], "winner": 1, "runners_up": [2], '
+                '"title": "Tiled Lattice", "commentary": "Crisp geometric tiles."}'
+            )
+        code_calls += 1
+        return '{"code": "repeat 6 [fd 80 rt 60]"}'
+
+    db = Storage(":memory:")
+    gen = LlmDemoGenerator(cfg, OkRunner(), db)
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    artifact = gen.generate_and_render(tmp_path / "hybrid.mp4", riff=False)
+    # 2 zero-LLM genome candidates + 2 LLM candidates -> only 2 code-gen calls!
+    assert code_calls == 2
+    assert artifact.title == "Tiled Lattice"
+    assert artifact.species != ""
+    # Winning genome was saved into seed_pool with genome_json intact
+    genomes = db.list_genome_seeds()
+    assert len(genomes) >= 1
+    assert genomes[0].species == artifact.species
+
+    # Second tournament mutates/breeds from saved genome DNA
+    artifact2 = gen.generate_and_render(tmp_path / "hybrid2.mp4", riff=False)
+    assert any(c["mode"] in {"genome_mutant", "genome_crossover"} for c in artifact2.candidates_summary)
+    db.close()

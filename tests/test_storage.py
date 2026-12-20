@@ -148,3 +148,54 @@ def test_storage_bot_posts_engagement_migration_and_picking(tmp_path):
     assert picked is not None
     assert picked.id == p2_id
     db.close()
+
+
+def test_storage_seed_pool_niche_buckets_and_genome_picking():
+    db = Storage(":memory:")
+    # Fill concentric niche with 3 high-scoring (9/10) entries, capped at 2 per species
+    for i in range(3):
+        db.record_seed_candidate(
+            title=f"Concentric {i}",
+            source=f"repeat {i + 5} [fd 50 rt 30]",
+            seed_label=f"concentric-{i}",
+            judge_score=9,
+            judge_reason="sharp",
+            species="concentric",
+            genome_json=f'{{"species": "concentric", "subtype": "rings", "palette_idx": {i}}}',
+            max_per_species=2,
+            max_entries=10,
+        )
+    # Add a 7/10 lattice genome + a 7/10 non-genome freeform entry
+    db.record_seed_candidate(
+        title="Lattice Cubes",
+        source="; lattice/isocubes\nfd 10",
+        seed_label="lattice/isocubes",
+        judge_score=7,
+        judge_reason="cool cubes",
+        species="lattice",
+        genome_json='{"species": "lattice", "subtype": "isocubes", "palette_idx": 2}',
+        max_per_species=2,
+        max_entries=10,
+    )
+    db.record_seed_candidate(
+        title="Freeform Spiral",
+        source="repeat 36 [fd 40 rt 10]",
+        seed_label="freeform",
+        judge_score=7,
+        judge_reason="nice spiral",
+        species="freeform",
+        genome_json="",
+        max_per_species=2,
+        max_entries=10,
+    )
+
+    pool = db.list_seed_pool(limit=20)
+    assert sum(1 for e in pool if e.species == "concentric") == 2
+    assert any(e.species == "lattice" for e in pool)
+
+    genomes = db.list_genome_seeds(limit=20)
+    assert len(genomes) == 3
+    picked = db.pick_genome_seed()
+    assert picked is not None
+    assert picked.genome_json != ""
+    db.close()

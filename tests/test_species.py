@@ -1,0 +1,42 @@
+import random
+
+from logotron.species import (
+    SPECIES_NAMES,
+    SpeciesGenome,
+    compile_genome,
+    crossover_genomes,
+    mutate_genome,
+    random_genome,
+)
+
+
+def test_all_species_compile_compact_and_roundtrip():
+    rng = random.Random(12345)
+    for sp in SPECIES_NAMES:
+        g = random_genome(species=sp, rng=rng)
+        restored = SpeciesGenome.from_json(g.to_json())
+        assert restored.species == g.species
+        assert restored.subtype == g.subtype
+        assert restored.palette_idx == g.palette_idx
+
+        code = compile_genome(g)
+        assert f"; species: {g.seed_family}" in code
+        assert "setbg" in code
+        # Keep compiled .logo compact enough to fit inside Mastodon/GoToSocial 1400-char alt-text
+        assert len(code) <= 1400, f"{g.seed_family} compiled to {len(code)} chars"
+
+
+def test_lattice_subtypes_and_crossover_and_mutation():
+    rng = random.Random(99)
+    a = random_genome(species="concentric", rng=rng)
+    b = random_genome(species="concentric", rng=rng)
+    child = crossover_genomes(a, b, ref_a="seed_pool:1", ref_b="seed_pool:2", rng=rng)
+    assert child.parents == ["seed_pool:1", "seed_pool:2"]
+    assert "center." in compile_genome(child) or "field.moire" in compile_genome(child)
+
+    for sp in SPECIES_NAMES:
+        parent = random_genome(species=sp, rng=rng)
+        mutant = mutate_genome(parent, parent_ref="seed_pool:9", rng=rng)
+        assert mutant.species == parent.species
+        assert mutant.parents == ["seed_pool:9"]
+        assert len(compile_genome(mutant)) <= 1400

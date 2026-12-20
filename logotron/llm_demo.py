@@ -16,16 +16,16 @@ import httpx
 from .config import Config
 from .logo_runner import LogoRunner, RenderResult, evaluate_pixel_gate
 from .parser import sanitize_title
+from .species import (
+    CURATED_PALETTES,
+    SPECIES_NAMES,
+    SpeciesGenome,
+    compile_genome,
+    crossover_genomes,
+    mutate_genome,
+    random_genome,
+)
 from .storage import BotPost, SeedEntry, Storage, Submission
-
-CURATED_PALETTES: list[tuple[str, str, list[str]]] = [
-    ("Deep Slate Neon", "#161822", ["cyan", "gold", "hotpink", "aquamarine"]),
-    ("Woodblock Indigo", "#121926", ["tomato", "wheat", "lightseagreen", "skyblue"]),
-    ("Desert Night", "#1c1614", ["sandybrown", "coral", "turquoise", "khaki"]),
-    ("Mid-Century Pine", "#111d1a", ["orange", "palegreen", "plum", "lemonchiffon"]),
-    ("Bauhaus Ink", "#18181f", ["crimson", "gold", "deepskyblue", "whitesmoke"]),
-    ("Aubergine Dusk", "#1e141c", ["orchid", "springgreen", "peachpuff", "cyan"]),
-]
 
 THEME_SEEDS = [
     "spirograph / hypotrochoid curves with shifting palette",
@@ -133,6 +133,8 @@ class CandidateResult:
     judge_reason: str = ""
     seed_family: str = ""
     parent_ids: list[str] = field(default_factory=list)
+    species: str = ""
+    genome_json: str = ""
 
 
 @dataclass
@@ -146,6 +148,7 @@ class DemoArtifact:
     judge_reason: str = ""
     seed_family: str = ""
     parent_ids: list[str] = field(default_factory=list)
+    species: str = ""
     candidates_summary: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -752,6 +755,78 @@ class LlmDemoGenerator:
             self.logger.debug("Fallback caption failed: %s", exc)
             return ("Turtle Sketch", "")
 
+    def _generate_genome_candidate(
+        self,
+        idx: int,
+        png_path: Path,
+        *,
+        used_species: set[str],
+        used_genome_ids: set[int],
+    ) -> CandidateResult:
+        genome: SpeciesGenome | None = None
+        mode = "genome_fresh"
+
+        if self.storage is not None:
+            seed_a = self.storage.pick_genome_seed(exclude_ids=used_genome_ids)
+            if seed_a is not None:
+                try:
+                    ga = SpeciesGenome.from_json(seed_a.genome_json)
+                except (ValueError, KeyError, TypeError):
+                    ga = None
+                if ga is not None:
+                    used_genome_ids.add(seed_a.id)
+                    if random.random() < self.config.demo_crossover_probability:
+                        seed_b = self.storage.pick_genome_seed(exclude_ids=used_genome_ids)
+                        if seed_b is not None:
+                            try:
+                                gb = SpeciesGenome.from_json(seed_b.genome_json)
+                            except (ValueError, KeyError, TypeError):
+                                gb = None
+                            if gb is not None:
+                                used_genome_ids.add(seed_b.id)
+                                genome = crossover_genomes(
+                                    ga,
+                                    gb,
+                                    ref_a=f"seed_pool:{seed_a.id}",
+                                    ref_b=f"seed_pool:{seed_b.id}",
+                                )
+                                mode = "genome_crossover"
+                    if genome is None and random.random() < 0.65:
+                        genome = mutate_genome(ga, parent_ref=f"seed_pool:{seed_a.id}")
+                        mode = "genome_mutant"
+
+        if genome is None:
+            fresh_species = [s for s in SPECIES_NAMES if s not in used_species]
+            chosen_species = random.choice(fresh_species or list(SPECIES_NAMES))
+            used_species.add(chosen_species)
+            genome = random_genome(species=chosen_species)
+            mode = "genome_fresh"
+
+        used_species.add(genome.species)
+        source = compile_genome(genome)
+        self.logger.info(
+            "Candidate %d (%s: %s) zero-LLM render",
+            idx,
+            mode,
+            genome.label,
+        )
+        res = self.runner.render(source, png_path, hide_turtle=True)
+        passed, gate_reason = evaluate_pixel_gate(res, self.config)
+        return CandidateResult(
+            index=idx,
+            mode=mode,
+            seed_label=genome.label,
+            source=source,
+            render_result=res,
+            passed_gate=passed,
+            gate_reason=gate_reason,
+            png_path=png_path if res.ok else None,
+            seed_family=genome.seed_family,
+            parent_ids=list(genome.parents),
+            species=genome.species,
+            genome_json=genome.to_json(),
+        )
+
     def generate_and_render(
         self,
         output_path: Path,
@@ -759,16 +834,26 @@ class LlmDemoGenerator:
         riff: bool | None = None,
         max_attempts: int = 3,
         candidates: int | None = None,
+        genome_candidates: int | None = None,
         keep_candidates_dir: Path | None = None,
         judge_prompt_path: Path | None = None,
     ) -> DemoArtifact:
         num_candidates = max(1, candidates if candidates is not None else self.config.demo_candidates)
+        if genome_candidates is not None:
+            num_genome = max(0, min(num_candidates, genome_candidates))
+        elif num_candidates >= 4:
+            num_genome = min(max(0, self.config.demo_genome_candidates), num_candidates // 2)
+        else:
+            num_genome = 0
+
         recent = self.storage.recent_post_titles(8) if self.storage else []
         favorites_context = self._format_favorites_context()
         used_themes: set[str] = set()
         used_examples: set[str] = set()
         used_seed_ids: set[int] = set()
         used_bot_ids: set[int] = set()
+        used_species: set[str] = set()
+        used_genome_ids: set[int] = set()
 
         def _run_in_dir(work_dir: Path) -> DemoArtifact:
             all_candidates: list[CandidateResult] = []
@@ -776,20 +861,29 @@ class LlmDemoGenerator:
 
             for idx in range(1, num_candidates + 1):
                 png_path = work_dir / f"cand_{idx:02d}.png"
-                cand, inline_title, inline_commentary = self._generate_one_candidate(
-                    idx,
-                    png_path,
-                    riff=riff,
-                    max_attempts=max_attempts,
-                    used_themes=used_themes,
-                    used_examples=used_examples,
-                    used_seed_ids=used_seed_ids,
-                    used_bot_ids=used_bot_ids,
-                    favorites_context=favorites_context,
-                )
+                if idx <= num_genome:
+                    cand = self._generate_genome_candidate(
+                        idx,
+                        png_path,
+                        used_species=used_species,
+                        used_genome_ids=used_genome_ids,
+                    )
+                    inline_title, inline_commentary = "", ""
+                else:
+                    cand, inline_title, inline_commentary = self._generate_one_candidate(
+                        idx,
+                        png_path,
+                        riff=riff,
+                        max_attempts=max_attempts,
+                        used_themes=used_themes,
+                        used_examples=used_examples,
+                        used_seed_ids=used_seed_ids,
+                        used_bot_ids=used_bot_ids,
+                        favorites_context=favorites_context,
+                    )
                 if cand.source:
                     (work_dir / f"cand_{idx:02d}.logo").write_text(
-                        f"; {cand.mode}: {cand.seed_label}\n{cand.source}\n",
+                        cand.source if cand.source.lstrip().startswith(";") else f"; {cand.mode}: {cand.seed_label}\n{cand.source}\n",
                         encoding="utf-8",
                     )
                 inline_captions[idx] = (inline_title, inline_commentary)
@@ -837,9 +931,20 @@ class LlmDemoGenerator:
                         if self.storage is not None:
                             flagged = set(verdict.get("runners_up") or [])
                             for local_idx, r_cand in enumerate(survivors, start=1):
-                                if local_idx == w_local:
-                                    continue
                                 r_score = r_cand.judge_score or 0
+                                if local_idx == w_local:
+                                    # Keep winning genome DNA in seed_pool for future mutations/crossovers
+                                    if r_cand.genome_json and score >= 7:
+                                        self.storage.record_seed_candidate(
+                                            title=title,
+                                            source=r_cand.source,
+                                            seed_label=r_cand.seed_label,
+                                            judge_score=score,
+                                            judge_reason=r_cand.judge_reason,
+                                            species=r_cand.species,
+                                            genome_json=r_cand.genome_json,
+                                        )
+                                    continue
                                 if r_score >= 7 or (local_idx in flagged and r_score >= 6):
                                     self.storage.record_seed_candidate(
                                         title="",
@@ -847,6 +952,8 @@ class LlmDemoGenerator:
                                         seed_label=r_cand.seed_label,
                                         judge_score=r_score,
                                         judge_reason=r_cand.judge_reason,
+                                        species=r_cand.species or "freeform",
+                                        genome_json=r_cand.genome_json,
                                     )
                     else:
                         raise RuntimeError(
@@ -888,6 +995,7 @@ class LlmDemoGenerator:
                 {
                     "index": c.index,
                     "mode": c.mode,
+                    "species": c.species,
                     "seed_label": c.seed_label,
                     "seed_family": c.seed_family,
                     "parent_ids": c.parent_ids,
@@ -910,6 +1018,7 @@ class LlmDemoGenerator:
                             "winner_index": winner.index,
                             "title": title,
                             "commentary": commentary,
+                            "species": winner.species,
                             "seed_family": winner.seed_family,
                             "parent_ids": winner.parent_ids,
                             "output": str(output_path),
@@ -930,6 +1039,7 @@ class LlmDemoGenerator:
                 judge_reason=winner.judge_reason,
                 seed_family=winner.seed_family,
                 parent_ids=winner.parent_ids,
+                species=winner.species,
                 candidates_summary=summary,
             )
 

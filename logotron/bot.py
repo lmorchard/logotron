@@ -425,12 +425,15 @@ class Bot:
         post: bool = True,
         output_path: Path | None = None,
         candidates: int | None = None,
+        genome_candidates: int | None = None,
         keep_candidates_dir: Path | None = None,
         judge_prompt_path: Path | None = None,
     ) -> dict[str, Any]:
         extra: dict[str, Any] = {}
         if candidates is not None:
             extra["candidates"] = candidates
+        if genome_candidates is not None:
+            extra["genome_candidates"] = genome_candidates
         if keep_candidates_dir is not None:
             extra["keep_candidates_dir"] = keep_candidates_dir
         if judge_prompt_path is not None:
@@ -488,6 +491,7 @@ class Bot:
             "turtle_ops": artifact.render_result.turtle_ops,
             "judge_score": artifact.judge_score,
             "judge_reason": artifact.judge_reason,
+            "species": artifact.species,
             "seed_family": artifact.seed_family,
             "parent_ids": artifact.parent_ids,
             "candidates": artifact.candidates_summary,
