@@ -49,3 +49,12 @@ def test_external_logo_procs_and_deps_loaded():
     assert "stamp.fern" in LOGO_PROCS
     assert "_fern.branch" in PROC_DEPS.get("stamp.fern", ())
     assert "stamp.bead" in PROC_DEPS.get("ribbon.lissajous", ())
+
+
+def test_species_registry_handlers():
+    from logotron.species import SPECIES_REGISTRY, SpeciesHandler
+
+    assert tuple(SPECIES_REGISTRY) == SPECIES_NAMES
+    for name, handler in SPECIES_REGISTRY.items():
+        assert isinstance(handler, SpeciesHandler)
+        assert handler.name == name
