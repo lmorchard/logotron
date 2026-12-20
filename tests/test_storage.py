@@ -199,3 +199,50 @@ def test_storage_seed_pool_niche_buckets_and_genome_picking():
     assert picked is not None
     assert picked.genome_json != ""
     db.close()
+
+
+def test_pick_genome_seed_boosts_engaged_bot_posts():
+    import random
+
+    db = Storage(":memory:")
+    src_plain = "; lattice/diamond\nfd 10"
+    src_viral = "; horizon/waves\nfd 20"
+
+    db.record_seed_candidate(
+        title="Plain",
+        source=src_plain,
+        seed_label="plain",
+        judge_score=7,
+        species="lattice",
+        genome_json='{"species": "lattice", "subtype": "diamond", "palette_idx": 0}',
+    )
+    db.record_seed_candidate(
+        title="Viral",
+        source=src_viral,
+        seed_label="viral",
+        judge_score=7,
+        species="horizon",
+        genome_json='{"species": "horizon", "subtype": "waves", "palette_idx": 1}',
+    )
+    db.record_bot_post(
+        kind="demo",
+        status_id="st-viral",
+        title="Viral",
+        source=src_viral,
+        judge_score=7,
+        seed_family="horizon/waves",
+    )
+    # 10 boosts + 8 favs = 42.0 extra weight on top of 7.0
+    db.update_bot_post_engagement("st-viral", favourites_count=8, reblogs_count=10, replies_count=2)
+
+    random.seed(123)
+    picks = 0
+    for _ in range(10):
+        chosen = db.pick_genome_seed()
+        assert chosen is not None
+        if chosen.title == "Viral":
+            picks += 1
+        # Reset times_used so each draw tests raw engagement weighting
+        db._conn.execute("UPDATE seed_pool SET times_used = 0")
+    assert picks >= 7
+    db.close()

@@ -639,6 +639,18 @@ class Storage:
             ).fetchall()
         return [self._row_to_seed_entry(r) for r in rows]
 
+    def _engagement_by_source(self) -> dict[str, float]:
+        rows = self._conn.execute(
+            """
+            SELECT trim(source) AS src,
+                   MAX(1.5 * favourites_count + 3.0 * reblogs_count + 2.0 * replies_count) AS eng
+            FROM bot_posts
+            WHERE (favourites_count + reblogs_count + replies_count) > 0
+            GROUP BY trim(source)
+            """
+        ).fetchall()
+        return {str(r["src"]): float(r["eng"] or 0.0) for r in rows}
+
     def pick_seed_candidate(self, *, exclude_ids: set[int] | None = None) -> SeedEntry | None:
         with self._lock, self._conn:
             entries = self.list_seed_pool(limit=50)
@@ -646,7 +658,12 @@ class Storage:
                 entries = [e for e in entries if e.id not in exclude_ids]
             if not entries:
                 return None
-            weights = [max(0.1, float(e.judge_score)) * (0.5 ** e.times_used) for e in entries]
+            eng_by_source = self._engagement_by_source()
+            weights = [
+                max(0.1, float(e.judge_score) + eng_by_source.get(e.source.strip(), 0.0))
+                * (0.5 ** e.times_used)
+                for e in entries
+            ]
             chosen = random.choices(entries, weights=weights, k=1)[0]
             self._conn.execute(
                 "UPDATE seed_pool SET times_used = times_used + 1 WHERE id = ?",
@@ -672,7 +689,12 @@ class Storage:
                 entries = [e for e in entries if e.id not in exclude_ids]
             if not entries:
                 return None
-            weights = [max(0.1, float(e.judge_score)) * (0.5 ** e.times_used) for e in entries]
+            eng_by_source = self._engagement_by_source()
+            weights = [
+                max(0.1, float(e.judge_score) + eng_by_source.get(e.source.strip(), 0.0))
+                * (0.5 ** e.times_used)
+                for e in entries
+            ]
             chosen = random.choices(entries, weights=weights, k=1)[0]
             self._conn.execute(
                 "UPDATE seed_pool SET times_used = times_used + 1 WHERE id = ?",
