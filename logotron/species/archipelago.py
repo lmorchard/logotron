@@ -2,10 +2,20 @@ from __future__ import annotations
 
 import json
 import random
+import textwrap
 from collections.abc import Callable
 from typing import Any
 
-from .base import SpeciesGenome, SpeciesHandler, quote_color, render_template
+from .base import SpeciesGenome, SpeciesHandler, quote_color
+
+PROCS: dict[str, str] = {
+    "_arch.ring": textwrap.dedent(
+        """\
+        to _arch.ring :x :y :r :ps :c
+          pu setxy :x :y seth 0 pd setpensize :ps setpencolor :c arc 360 :r
+        end"""
+    ),
+}
 
 _COLONY_PRESETS = [
     [(-90, 25, 92, "rosette"), (165, 115, 58, "rosette"), (180, -105, 64, "fern"), (-220, -125, 48, "rosette")],
@@ -40,6 +50,7 @@ COLONY_EMITTERS: dict[str, Callable[[dict[str, Any], str], tuple[str, str]]] = {
 
 class ArchipelagoSpecies(SpeciesHandler):
     name = "archipelago"
+    procs = PROCS
 
     def random(self, pal_idx: int, colors: list[str], rng: random.Random) -> SpeciesGenome:
         nodes = [
@@ -103,33 +114,25 @@ class ArchipelagoSpecies(SpeciesHandler):
         )
 
     def compile(self, genome: SpeciesGenome, colors: list[str]) -> tuple[set[str], list[str]]:
-        used: set[str] = set()
+        used: set[str] = {"_arch.ring"}
+        body: list[str] = []
         nodes = genome.params.get("nodes", [])
         dbl = int(genome.params.get("ring_double", 0))
-        bridge_block = ""
         if nodes:
             first = nodes[0]
             pts = " ".join(f"setxy {int(n['cx'])} {int(n['cy'])}" for n in [*nodes[1:], first])
-            bridge_block = (
-                f"setpencolor {quote_color(colors[-1])} setpensize 1\n"
-                f"pu setxy {int(first['cx'])} {int(first['cy'])} pd {pts}"
-            )
-        col_lines: list[str] = []
+            body.append(f"setpencolor {quote_color(colors[-1])} setpensize 1")
+            body.append(f"pu setxy {int(first['cx'])} {int(first['cy'])} pd {pts}")
         for t_idx, node in enumerate(nodes, start=1):
             cx, cy, r = int(node["cx"]), int(node["cy"]), int(node["r"])
             c_main = colors[(t_idx - 1) % len(colors)]
             c_ring = colors[t_idx % len(colors)]
-            col_lines.append(f"setturtle {t_idx} ht")
+            body.append(f"setturtle {t_idx} ht")
             emitter = COLONY_EMITTERS.get(str(node.get("kind", "rosette")), _emit_rosette_colony)
             proc_name, call = emitter(node, c_main)
             used.add(proc_name)
-            col_lines.append(call)
-            col_lines.append(f"_ring {cx} {cy} {r} 1 {quote_color(c_ring)}")
+            body.append(call)
+            body.append(f"_arch.ring {cx} {cy} {r} 1 {quote_color(c_ring)}")
             if dbl:
-                col_lines.append(f"_ring {cx} {cy} {r + 9} 1 {quote_color(c_main)}")
-        rendered = render_template(
-            "archipelago.logo.tmpl",
-            bridge_block=bridge_block,
-            colony_calls="\n".join(col_lines),
-        )
-        return used, [rendered]
+                body.append(f"_arch.ring {cx} {cy} {r + 9} 1 {quote_color(c_main)}")
+        return used, body

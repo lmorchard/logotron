@@ -2,11 +2,92 @@ from __future__ import annotations
 
 import json
 import random
+import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from .base import SpeciesGenome, SpeciesHandler, quote_color
+
+PROCS: dict[str, str] = {
+    "center.rosette": textwrap.dedent(
+        """\
+        to center.rosette :cx :cy :p :s :r :ps :c
+          setpencolor :c setpensize :ps
+          localmake "st (:r * 3.0 / :s)
+          repeat :p [pu setxy :cx :cy seth (repcount * 360 / :p) pd repeat :s [fd :st rt (360 / :s)]]
+        end"""
+    ),
+    "ring.spacer": textwrap.dedent(
+        """\
+        to ring.spacer :cx :cy :r :ps :dbl :c
+          setpencolor :c setpensize :ps pu setxy :cx :cy seth 0 pd arc 360 :r
+          if :dbl > 0 [arc 360 (:r + 6)]
+        end"""
+    ),
+    "ring.necklace": textwrap.dedent(
+        """\
+        to ring.necklace :cx :cy :r :cnt :br :isfilled :ps :col
+          setpencolor :col setpensize :ps
+          repeat :cnt [
+            localmake "ang ((repcount - 1) * 360 / :cnt)
+            pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth 0 pd
+            ifelse :isfilled > 0 [filled :col [arc 360 :br]] [arc 360 :br]
+          ]
+        end"""
+    ),
+    "ring.pinwheel": textwrap.dedent(
+        """\
+        to ring.pinwheel :cx :cy :r :cnt :arm :tilt :ps :col
+          setpencolor :col setpensize :ps
+          repeat :cnt [
+            localmake "ang ((repcount - 1) * 360 / :cnt)
+            pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth (:ang + :tilt) pd
+            fd :arm rt 135 fd (:arm * 0.45)
+          ]
+        end"""
+    ),
+    "ring.keystone": textwrap.dedent(
+        """\
+        to ring.keystone :cx :cy :r :n :d :ps :col
+          setpencolor :col setpensize :ps
+          localmake "da (360 / :n) localmake "ro (:r + :d)
+          pu setxy :cx (:cy + :r) pd
+          repeat :n [
+            localmake "a0 ((repcount - 1) * :da) localmake "a1 (:a0 + :da * 0.5) localmake "a2 (:a0 + :da)
+            setxy (:cx + :ro * sin :a0) (:cy + :ro * cos :a0)
+            setxy (:cx + :ro * sin :a1) (:cy + :ro * cos :a1)
+            setxy (:cx + :r * sin :a1) (:cy + :r * cos :a1)
+            setxy (:cx + :r * sin :a2) (:cy + :r * cos :a2)
+          ]
+        end"""
+    ),
+    "ring.sunburst": textwrap.dedent(
+        """\
+        to ring.sunburst :cx :cy :r :n :len :ps :col
+          setpencolor :col setpensize :ps
+          repeat :n [
+            localmake "i (repcount - 1) localmake "ang (:i * 360 / :n)
+            ifelse (modulo :i 2) = 0 [localmake "l :len] [localmake "l (:len * 0.52)]
+            pu setxy (:cx + :r * sin :ang) (:cy + :r * cos :ang) seth :ang pd fd :l
+          ]
+        end"""
+    ),
+    "field.moire": textwrap.dedent(
+        """\
+        to field.moire :cx :cy :r :pts :step :ps :col
+          setpencolor :col setpensize :ps
+          localmake "da (360 / :pts)
+          repeat :pts [
+            localmake "i (repcount - 1)
+            localmake "a1 (:i * :da)
+            localmake "a2 ((modulo (:i + :step) :pts) * :da)
+            pu setxy (:cx + :r * sin :a1) (:cy + :r * cos :a1) pd
+            setxy (:cx + :r * sin :a2) (:cy + :r * cos :a2)
+          ]
+        end"""
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -139,6 +220,7 @@ CONCENTRIC_RINGS: tuple[str, ...] = tuple(
 
 class ConcentricSpecies(SpeciesHandler):
     name = "concentric"
+    procs = PROCS
 
     def random(self, pal_idx: int, colors: list[str], rng: random.Random) -> SpeciesGenome:
         center_name = "center.rosette" if rng.random() < 0.65 else "field.moire"

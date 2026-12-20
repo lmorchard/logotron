@@ -1,35 +1,51 @@
 from __future__ import annotations
 
+import importlib
 import json
+import pkgutil
 import random
 
-from .archipelago import ArchipelagoSpecies
 from .base import (
     CURATED_PALETTES,
-    LOGO_PROCS,
-    PROC_DEPS,
     SpeciesGenome,
     SpeciesHandler,
     collect_deps,
-    load_logo_procs,
+    infer_proc_deps,
 )
-from .concentric import ConcentricSpecies
-from .horizon import HorizonSpecies
-from .lattice import LatticeSpecies
-from .ribbon import RibbonSpecies
-from .totem import TotemSpecies
+from .stamps import STAMPS
 
-_HANDLERS: tuple[SpeciesHandler, ...] = (
-    LatticeSpecies(),
-    ArchipelagoSpecies(),
-    HorizonSpecies(),
-    TotemSpecies(),
-    RibbonSpecies(),
-    ConcentricSpecies(),
-)
+_SKIP_MODULES = {"base", "stamps"}
 
-SPECIES_REGISTRY: dict[str, SpeciesHandler] = {h.name: h for h in _HANDLERS}
+
+def _discover_handlers() -> dict[str, SpeciesHandler]:
+    handlers: dict[str, SpeciesHandler] = {}
+    for mod_info in sorted(pkgutil.iter_modules(__path__), key=lambda m: m.name):
+        if mod_info.name.startswith("_") or mod_info.name in _SKIP_MODULES:
+            continue
+        mod = importlib.import_module(f"{__name__}.{mod_info.name}")
+        for obj in vars(mod).values():
+            if (
+                isinstance(obj, type)
+                and issubclass(obj, SpeciesHandler)
+                and obj is not SpeciesHandler
+                and obj.name
+            ):
+                instance = obj()
+                handlers[instance.name] = instance
+    return handlers
+
+
+def _collect_all_procs(handlers: dict[str, SpeciesHandler]) -> dict[str, str]:
+    procs: dict[str, str] = dict(STAMPS)
+    for handler in handlers.values():
+        procs.update(handler.procs)
+    return procs
+
+
+SPECIES_REGISTRY: dict[str, SpeciesHandler] = _discover_handlers()
 SPECIES_NAMES: tuple[str, ...] = tuple(SPECIES_REGISTRY)
+LOGO_PROCS: dict[str, str] = _collect_all_procs(SPECIES_REGISTRY)
+PROC_DEPS: dict[str, tuple[str, ...]] = infer_proc_deps(LOGO_PROCS)
 
 
 def random_genome(species: str | None = None, rng: random.Random | None = None) -> SpeciesGenome:
@@ -50,8 +66,7 @@ def mutate_genome(
     pal_idx = parent.palette_idx if rng.random() < 0.55 else rng.randrange(len(CURATED_PALETTES))
     _, _, colors = CURATED_PALETTES[pal_idx]
     parents = [parent_ref] if parent_ref else list(parent.parents)
-    handler = SPECIES_REGISTRY[parent.species]
-    return handler.mutate(parent, pal_idx, colors, parents, rng)
+    return SPECIES_REGISTRY[parent.species].mutate(parent, pal_idx, colors, parents, rng)
 
 
 def crossover_genomes(
@@ -72,7 +87,6 @@ def crossover_genomes(
         if crossed is not None:
             return crossed
 
-    # Cross-species or fallback recombination: take structure of A, palette of B, then mutate lightly
     child = SpeciesGenome(
         species=a.species,
         subtype=a.subtype,
@@ -85,12 +99,14 @@ def crossover_genomes(
 
 def compile_genome(genome: SpeciesGenome) -> str:
     pal_name, bg, colors = CURATED_PALETTES[genome.palette_idx % len(CURATED_PALETTES)]
-    handler = SPECIES_REGISTRY[genome.species]
-    used_procs, species_body = handler.compile(genome, colors)
-    body = [f'setbg "{bg}"', "ht", *species_body]
+    used_procs, species_body = SPECIES_REGISTRY[genome.species].compile(genome, colors)
+    body = [
+        "\n".join(line.strip() for line in chunk.splitlines())
+        for chunk in [f'setbg "{bg}"', "ht", *species_body]
+    ]
     proc_defs = [
         "\n".join(line.strip() for line in LOGO_PROCS[name].splitlines())
-        for name in collect_deps(used_procs)
+        for name in collect_deps(used_procs, LOGO_PROCS, PROC_DEPS)
     ]
     header = f"; species: {genome.seed_family} ({pal_name})"
     return "\n".join([header, *proc_defs, "", *body]) + "\n"
@@ -106,7 +122,6 @@ __all__ = [
     "SpeciesHandler",
     "compile_genome",
     "crossover_genomes",
-    "load_logo_procs",
     "mutate_genome",
     "random_genome",
 ]

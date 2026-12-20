@@ -42,13 +42,15 @@ def test_lattice_subtypes_and_crossover_and_mutation():
         assert len(compile_genome(mutant)) <= 1400
 
 
-def test_external_logo_procs_and_deps_loaded():
+def test_species_procs_and_deps_loaded():
     from logotron.species import LOGO_PROCS, PROC_DEPS
 
     assert "tile.isocube" in LOGO_PROCS
+    assert "lattice.isocubes" in LOGO_PROCS
     assert "stamp.fern" in LOGO_PROCS
     assert "_fern.branch" in PROC_DEPS.get("stamp.fern", ())
     assert "stamp.bead" in PROC_DEPS.get("ribbon.lissajous", ())
+    assert "tile.isocube" in PROC_DEPS.get("lattice.isocubes", ())
 
 
 def test_species_registry_handlers():

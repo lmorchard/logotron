@@ -2,12 +2,31 @@ from __future__ import annotations
 
 import json
 import random
+import textwrap
 
-from .base import SpeciesGenome, SpeciesHandler, quote_color, render_template
+from .base import SpeciesGenome, SpeciesHandler, quote_color
+
+PROCS: dict[str, str] = {
+    "wave.band": textwrap.dedent(
+        """\
+        to wave.band :y0 :amp :freq :phase :steps :ps :col
+          setpencolor :col
+          setpensize :ps
+          localmake "dx (680 / :steps)
+          repeat (:steps + 1) [
+            localmake "i (repcount - 1)
+            localmake "x (-340 + :i * :dx)
+            localmake "y (:y0 + :amp * sin (:i * :freq + :phase))
+            ifelse :i = 0 [pu setxy :x :y pd] [setxy :x :y]
+          ]
+        end"""
+    ),
+}
 
 
 class HorizonSpecies(SpeciesHandler):
     name = "horizon"
+    procs = PROCS
 
     def random(self, pal_idx: int, colors: list[str], rng: random.Random) -> SpeciesGenome:
         ferns = [
@@ -48,23 +67,32 @@ class HorizonSpecies(SpeciesHandler):
         return SpeciesGenome(self.name, parent.subtype, pal_idx, params, parents)
 
     def compile(self, genome: SpeciesGenome, colors: list[str]) -> tuple[set[str], list[str]]:
-        fern_calls = "\n".join(
-            f"stamp.fern {int(f['x'])} -230 {int(f['hdg'])} 5 {int(f['len'])} {int(f['ang'])} 2 {quote_color(colors[2])}"
-            for f in genome.params.get("ferns", [])
-        )
-        rendered = render_template(
-            "horizon.logo.tmpl",
-            num_waves=int(genome.params.get("num_waves", 7)),
-            amp=int(genome.params.get("amp", 26)),
-            freq=int(genome.params.get("freq", 12)),
-            phase_step=int(genome.params.get("phase_step", 32)),
-            pal_words=" ".join(colors[:4]),
-            mx=int(genome.params.get("moon_x", 185)),
-            my=int(genome.params.get("moon_y", 145)),
-            moon_petals=int(genome.params.get("moon_petals", 9)),
-            moon_sides=int(genome.params.get("moon_sides", 5)),
-            c1=colors[1],
-            c_ring=colors[-1],
-            fern_calls=fern_calls,
-        )
-        return {"wave.band", "stamp.rosette", "stamp.fern"}, [rendered]
+        num_waves = int(genome.params.get("num_waves", 7))
+        amp = int(genome.params.get("amp", 26))
+        freq = int(genome.params.get("freq", 12))
+        phase_step = int(genome.params.get("phase_step", 32))
+        pal_words = " ".join(colors[:4])
+        mx = int(genome.params.get("moon_x", 185))
+        my = int(genome.params.get("moon_y", 145))
+        moon_petals = int(genome.params.get("moon_petals", 9))
+        moon_sides = int(genome.params.get("moon_sides", 5))
+        body = [
+            textwrap.dedent(
+                f"""\
+                repeat {num_waves} [
+                  localmake "w (repcount - 1)
+                  localmake "m modulo :w 2
+                  localmake "ps 1
+                  if :m = 0 [localmake "ps 2]
+                  localmake "c item (1 + modulo :w 4) [{pal_words}]
+                  wave.band (-190 + :w * 38) {amp} {freq} (:w * {phase_step}) 48 :ps :c
+                ]"""
+            ),
+            f"stamp.rosette {mx} {my} {moon_petals} {moon_sides} 46 2 {quote_color(colors[1])}",
+            f"pu setxy {mx} {my} seth 0 pd setpensize 1 setpencolor {quote_color(colors[-1])} arc 360 58",
+        ]
+        for f in genome.params.get("ferns", []):
+            body.append(
+                f"stamp.fern {int(f['x'])} -230 {int(f['hdg'])} 5 {int(f['len'])} {int(f['ang'])} 2 {quote_color(colors[2])}"
+            )
+        return {"wave.band", "stamp.rosette", "stamp.fern"}, body

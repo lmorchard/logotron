@@ -412,7 +412,7 @@ def test_favorites_few_shot_context_and_crossover_lineage(tmp_path):
     db.close()
 
 
-def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path):
+def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path, monkeypatch):
     cfg = Config(
         db_path=":memory:",
         llm_base_url="http://localhost:11434/v1",
@@ -477,6 +477,7 @@ def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path):
     assert genomes[0].species == artifact.species
 
     # Second tournament mutates/breeds from saved genome DNA
+    monkeypatch.setattr("logotron.llm_demo.random.random", lambda: 0.2)
     artifact2 = gen.generate_and_render(tmp_path / "hybrid2.mp4", riff=False)
     assert any(c["mode"] in {"genome_mutant", "genome_crossover"} for c in artifact2.candidates_summary)
     db.close()
