@@ -63,6 +63,7 @@ Dialect & runtime rules (CRITICAL — follow strictly):
 6. Keep total turtle commands well under 5,000 so the animation is brisk and readable. Do NOT use `forever` or `wait 120`.
 7. Do NOT invent commands that don't exist in jslogo (no `MOD`, `CIRCLE`, `DOT`, `setfloodcolor`, `savepict`, `shell`, `rgb`, `max`, `min`).
 8. Composition craft: fill a generous portion of the [-340..340] x [-250..250] canvas with clean breathing room, use multiple bright contrasting colors, and alternate busy patterned layers with clean spacing so layers stay legible.
+9. Turtle visibility: leave the turtle visible while drawing (do NOT put `ht` at the start — optionally put `ht` on the final line so viewers watch the turtle draw and then see the clean finished piece).
 
 Working reference patterns (valid jslogo syntax):
 ```logo

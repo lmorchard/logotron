@@ -102,7 +102,7 @@ def compile_genome(genome: SpeciesGenome) -> str:
     used_procs, species_body = SPECIES_REGISTRY[genome.species].compile(genome, colors)
     body = [
         "\n".join(line.strip() for line in chunk.splitlines())
-        for chunk in [f'setbg "{bg}"', "ht", *species_body]
+        for chunk in [f'setbg "{bg}"', *species_body, "ht"]
     ]
     proc_defs = [
         "\n".join(line.strip() for line in LOGO_PROCS[name].splitlines())

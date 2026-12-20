@@ -127,7 +127,7 @@ class ArchipelagoSpecies(SpeciesHandler):
             cx, cy, r = int(node["cx"]), int(node["cy"]), int(node["r"])
             c_main = colors[(t_idx - 1) % len(colors)]
             c_ring = colors[t_idx % len(colors)]
-            body.append(f"setturtle {t_idx} ht")
+            body.append(f"setturtle {t_idx}")
             emitter = COLONY_EMITTERS.get(str(node.get("kind", "rosette")), _emit_rosette_colony)
             proc_name, call = emitter(node, c_main)
             used.add(proc_name)
@@ -135,4 +135,5 @@ class ArchipelagoSpecies(SpeciesHandler):
             body.append(f"_arch.ring {cx} {cy} {r} 1 {quote_color(c_ring)}")
             if dbl:
                 body.append(f"_arch.ring {cx} {cy} {r + 9} 1 {quote_color(c_main)}")
+            body.append("ht")
         return used, body

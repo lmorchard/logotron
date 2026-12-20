@@ -22,6 +22,8 @@ def test_all_species_compile_compact_and_roundtrip():
         code = compile_genome(g)
         assert f"; species: {g.seed_family}" in code
         assert "setbg" in code
+        assert not code.splitlines()[-1].startswith("setbg") and code.strip().splitlines()[-1] == "ht"
+        assert "\nht\n" not in code.split('setbg "', 1)[1].splitlines()[1:2]
         # Keep compiled .logo compact enough to fit inside Mastodon/GoToSocial 1400-char alt-text
         assert len(code) <= 1400, f"{g.seed_family} compiled to {len(code)} chars"
 
