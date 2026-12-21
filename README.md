@@ -73,3 +73,7 @@ You can also run manual trial commands inside the container image:
 ```sh
 docker compose run --rm -v "$PWD/examples:/examples:ro" -v "$PWD/out:/app/out" logotron render /examples/petals.logo -o /app/out/petals.mp4
 ```
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Vendored `jslogo` code in `logotron/renderer/vendor/jslogo/` retains its upstream license in [`LICENSE.md`](logotron/renderer/vendor/jslogo/LICENSE.md).

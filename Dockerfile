@@ -23,7 +23,7 @@ COPY pyproject.toml uv.lock* ./
 RUN uv sync --no-dev --no-install-project --frozen 2>/dev/null || uv sync --no-dev --no-install-project
 
 COPY --from=node-deps /build/node_modules /app/node_modules
-COPY README.md package.json ./
+COPY LICENSE README.md package.json ./
 COPY examples ./examples
 COPY logotron ./logotron
 RUN uv sync --no-dev --no-editable --frozen 2>/dev/null || uv sync --no-dev --no-editable

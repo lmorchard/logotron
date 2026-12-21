@@ -2,6 +2,7 @@
   "name": "logotron-renderer",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@napi-rs/canvas": "^0.1.65"

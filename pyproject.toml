@@ -3,6 +3,7 @@ name = "logotron"
 version = "0.2.0"
 description = "A Mastodon bot that runs Logo programs in a headless jslogo sandbox and replies with video."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 authors = [
     { name = "Les Orchard" },
