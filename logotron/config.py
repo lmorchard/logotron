@@ -88,6 +88,8 @@ class Config:
     feedback_few_shot_count: int = 2
     demo_crossover_probability: float = 0.2
     demo_genome_candidates: int = 4
+    demo_example_candidates: int = 1
+    holiday_mode: str = ""  # "" | "christmas" | "auto"
 
     def __post_init__(self) -> None:
         if not self.db_path:

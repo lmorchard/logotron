@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,12 @@ from .species import (
     CURATED_PALETTES,
     SPECIES_NAMES,
     SpeciesGenome,
+    active_species_names,
     compile_genome,
     crossover_genomes,
     mutate_genome,
     random_genome,
+    seasonal_species_names,
 )
 from .storage import BotPost, SeedEntry, Storage, Submission
 
@@ -41,6 +44,29 @@ THEME_SEEDS = [
     "orbital Lissajous-inspired harmonic loops",
     "calligraphic spiral constellation with small labels or stars",
 ]
+
+HOLIDAY_THEME_SEEDS: dict[str, list[str]] = {
+    "christmas": [
+        "ornate evergreen Christmas tree with glowing ornaments, garland swoops, and a golden star topper",
+        "festive holiday pine wreath with crimson holly berries and a bright ribbon bow",
+        "six-fold crystal winter snowflake with delicate fractal branches in ice cyan and white",
+        "hanging holiday glass ornament baubles filled with geometric stars and spirals",
+        "peppermint candy-cane rosette and glowing 16-ray North Star burst",
+        "snowy winter pine forest silhouette under a starry northern sky",
+    ],
+}
+
+
+def resolve_holiday_mode(mode: str, today: date | None = None) -> str:
+    norm = (mode or "").strip().lower()
+    if not norm or norm in {"off", "none", "false", "0"}:
+        return ""
+    if norm == "auto":
+        d = today or date.today()
+        if (d.month == 12 and d.day >= 20) or (d.month == 1 and d.day <= 5):
+            return "christmas"
+        return ""
+    return norm
 
 CODE_SYSTEM_PROMPT = """You are LogoTron, a creative turtle-graphics programmer running jslogo (a UCBLogo subset).
 Your job is to write compact, visually striking Logo programs that animate nicely on an 800x600 canvas.
@@ -155,15 +181,15 @@ class DemoArtifact:
 
 DEFAULT_EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
 EXCLUDED_EXAMPLE_STEMS = {"avatar", "banner", "flag", "randomwalk", "wandermess"}
+WINTER_EXAMPLE_STEMS = {"snowflake", "tree"}
 
 
-def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]]:
-    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+def _read_example_dir(directory: Path, *, exclude_stems: set[str] | None = None) -> list[tuple[str, str]]:
     if not directory.is_dir():
         return []
     seeds: list[tuple[str, str]] = []
     for path in sorted(directory.glob("*.logo")):
-        if path.stem in EXCLUDED_EXAMPLE_STEMS:
+        if exclude_stems and path.stem in exclude_stems:
             continue
         source = path.read_text(encoding="utf-8").strip()
         if not source:
@@ -174,6 +200,35 @@ def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]
         else:
             title = path.stem.replace("_", " ").title()
         seeds.append((title or path.stem.title(), source))
+    return seeds
+
+
+def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]]:
+    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+    return _read_example_dir(directory, exclude_stems=EXCLUDED_EXAMPLE_STEMS)
+
+
+def load_holiday_example_seeds(
+    examples_dir: Path | None = None,
+    *,
+    holiday_mode: str = "christmas",
+) -> list[tuple[str, str]]:
+    mode = resolve_holiday_mode(holiday_mode)
+    if not mode:
+        return []
+    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+    seeds = _read_example_dir(directory / "holiday")
+    for path in sorted(directory.glob("*.logo")):
+        if path.stem in WINTER_EXAMPLE_STEMS:
+            source = path.read_text(encoding="utf-8").strip()
+            if source:
+                first_line = source.splitlines()[0].strip()
+                title = (
+                    sanitize_title(first_line.lstrip(";").strip())
+                    if first_line.startswith(";")
+                    else path.stem.replace("_", " ").title()
+                )
+                seeds.append((title or path.stem.title(), source))
     return seeds
 
 
@@ -303,7 +358,9 @@ class LlmDemoGenerator:
         used_examples: set[str],
         used_seed_ids: set[int] | None = None,
         used_bot_ids: set[int] | None = None,
+        holiday_mode: str = "",
     ) -> dict[str, Any]:
+        holiday = resolve_holiday_mode(holiday_mode)
         want_riff = riff is True or (
             riff is None and random.random() < self.config.demo_riff_probability
         )
@@ -319,9 +376,14 @@ class LlmDemoGenerator:
                 if self.storage is not None
                 else None
             )
+            holiday_examples = load_holiday_example_seeds(holiday_mode=holiday) if holiday else []
             examples = load_example_seeds()
-            fresh_examples = [ex for ex in examples if ex[0] not in used_examples]
-            pool_examples = fresh_examples or examples
+            if holiday_examples and random.random() < 0.75:
+                pool_candidates = holiday_examples
+            else:
+                pool_candidates = [*holiday_examples, *examples] if holiday_examples else examples
+            fresh_examples = [ex for ex in pool_candidates if ex[0] not in used_examples]
+            pool_examples = fresh_examples or pool_candidates
 
             # Stage 3 crossover: breed two distinct strong parents when available
             crossover_pool: list[tuple[str, str, str]] = []
@@ -372,6 +434,8 @@ class LlmDemoGenerator:
                 sources.append("user_sub")
             if pool_examples:
                 sources.append("example")
+                if holiday_examples:
+                    sources.extend(["example", "example"])
 
             if sources:
                 chosen_source = random.choice(sources)
@@ -417,8 +481,13 @@ class LlmDemoGenerator:
                         "example_seed": ex,
                     }
 
-        fresh_themes = [t for t in THEME_SEEDS if t not in used_themes]
-        theme = random.choice(fresh_themes or THEME_SEEDS)
+        holiday_themes = HOLIDAY_THEME_SEEDS.get(holiday, []) if holiday else []
+        if holiday_themes and random.random() < 0.75:
+            fresh_holiday = [t for t in holiday_themes if t not in used_themes]
+            theme = random.choice(fresh_holiday or holiday_themes)
+        else:
+            fresh_themes = [t for t in THEME_SEEDS if t not in used_themes]
+            theme = random.choice(fresh_themes or THEME_SEEDS)
         used_themes.add(theme)
         return {
             "mode": "original",
@@ -538,6 +607,7 @@ class LlmDemoGenerator:
         used_seed_ids: set[int] | None = None,
         used_bot_ids: set[int] | None = None,
         favorites_context: str = "",
+        holiday_mode: str = "",
     ) -> tuple[CandidateResult, str, str]:
         picked = self._pick_seed(
             riff=riff,
@@ -545,6 +615,7 @@ class LlmDemoGenerator:
             used_examples=used_examples,
             used_seed_ids=used_seed_ids,
             used_bot_ids=used_bot_ids,
+            holiday_mode=holiday_mode,
         )
         mode = picked["mode"]
         seed_label = picked["seed_label"]
@@ -763,11 +834,15 @@ class LlmDemoGenerator:
         *,
         used_species: set[str],
         used_genome_ids: set[int],
+        holiday_mode: str = "",
     ) -> CandidateResult:
         genome: SpeciesGenome | None = None
         mode = "genome_fresh"
+        holiday = resolve_holiday_mode(holiday_mode)
+        seasonal_pool = seasonal_species_names(holiday) if holiday else ()
+        prefer_seasonal = bool(seasonal_pool and random.random() < 0.75)
 
-        if self.storage is not None:
+        if self.storage is not None and not prefer_seasonal:
             seed_a = self.storage.pick_genome_seed(exclude_ids=used_genome_ids)
             if seed_a is not None:
                 try:
@@ -797,10 +872,15 @@ class LlmDemoGenerator:
                         mode = "genome_mutant"
 
         if genome is None:
-            fresh_species = [s for s in SPECIES_NAMES if s not in used_species]
-            chosen_species = random.choice(fresh_species or list(SPECIES_NAMES))
+            if prefer_seasonal:
+                fresh_seasonal = [s for s in seasonal_pool if s not in used_species]
+                chosen_species = random.choice(fresh_seasonal or list(seasonal_pool))
+            else:
+                pool = active_species_names(holiday) or SPECIES_NAMES
+                fresh_species = [s for s in pool if s not in used_species]
+                chosen_species = random.choice(fresh_species or list(pool))
             used_species.add(chosen_species)
-            genome = random_genome(species=chosen_species)
+            genome = random_genome(species=chosen_species, holiday_mode=holiday)
             mode = "genome_fresh"
 
         used_species.add(genome.species)
@@ -828,6 +908,55 @@ class LlmDemoGenerator:
             genome_json=genome.to_json(),
         )
 
+    def _generate_example_candidate(
+        self,
+        idx: int,
+        png_path: Path,
+        *,
+        used_examples: set[str],
+        recent_titles: list[str],
+        holiday_mode: str = "",
+    ) -> CandidateResult | None:
+        holiday = resolve_holiday_mode(holiday_mode)
+        holiday_examples = load_holiday_example_seeds(holiday_mode=holiday) if holiday else []
+        all_examples = load_example_seeds()
+        if holiday_examples and random.random() < 0.8:
+            candidates = holiday_examples
+        else:
+            candidates = [*holiday_examples, *all_examples] if holiday_examples else all_examples
+        if not candidates:
+            return None
+
+        recent_lower = {t.lower() for t in recent_titles}
+        fresh = [ex for ex in candidates if ex[0] not in used_examples and ex[0].lower() not in recent_lower]
+        if not fresh:
+            fresh = [ex for ex in candidates if ex[0] not in used_examples]
+        ex_title, ex_source = random.choice(fresh or candidates)
+        used_examples.add(ex_title)
+
+        source = ex_source.strip()
+        if not re.search(r"(?im)^\s*setbg\b", source):
+            source = f'setbg "#161822"\n{source}'
+        if not source.endswith("\n"):
+            source += "\n"
+
+        self.logger.info("Candidate %d (example_direct: %s) zero-LLM render", idx, ex_title)
+        res = self.runner.render(source, png_path, hide_turtle=True)
+        passed, gate_reason = evaluate_pixel_gate(res, self.config)
+        slug = re.sub(r"[^a-z0-9]+", "_", ex_title.lower()).strip("_") or "example"
+        return CandidateResult(
+            index=idx,
+            mode="example_direct",
+            seed_label=ex_title,
+            source=source,
+            render_result=res,
+            passed_gate=passed,
+            gate_reason=gate_reason,
+            png_path=png_path if res.ok else None,
+            seed_family=f"example:{slug}",
+            parent_ids=[f"example:{ex_title}"],
+        )
+
     def generate_and_render(
         self,
         output_path: Path,
@@ -847,6 +976,13 @@ class LlmDemoGenerator:
         else:
             num_genome = 0
 
+        holiday = resolve_holiday_mode(self.config.holiday_mode)
+        num_examples = 0
+        if num_candidates >= 6 and num_genome >= 2 and self.config.demo_example_candidates > 0:
+            wanted_ex = self.config.demo_example_candidates + (1 if holiday and num_genome >= 4 else 0)
+            num_examples = min(wanted_ex, num_genome - 1)
+        num_species_slots = num_genome - num_examples
+
         recent = self.storage.recent_post_titles(8) if self.storage else []
         favorites_context = self._format_favorites_context()
         used_themes: set[str] = set()
@@ -862,13 +998,33 @@ class LlmDemoGenerator:
 
             for idx in range(1, num_candidates + 1):
                 png_path = work_dir / f"cand_{idx:02d}.png"
-                if idx <= num_genome:
+                if idx <= num_species_slots:
                     cand = self._generate_genome_candidate(
                         idx,
                         png_path,
                         used_species=used_species,
                         used_genome_ids=used_genome_ids,
+                        holiday_mode=holiday,
                     )
+                    inline_title, inline_commentary = "", ""
+                elif idx <= num_genome:
+                    ex_cand = self._generate_example_candidate(
+                        idx,
+                        png_path,
+                        used_examples=used_examples,
+                        recent_titles=recent,
+                        holiday_mode=holiday,
+                    )
+                    if ex_cand is not None:
+                        cand = ex_cand
+                    else:
+                        cand = self._generate_genome_candidate(
+                            idx,
+                            png_path,
+                            used_species=used_species,
+                            used_genome_ids=used_genome_ids,
+                            holiday_mode=holiday,
+                        )
                     inline_title, inline_commentary = "", ""
                 else:
                     cand, inline_title, inline_commentary = self._generate_one_candidate(
@@ -881,6 +1037,7 @@ class LlmDemoGenerator:
                         used_seed_ids=used_seed_ids,
                         used_bot_ids=used_bot_ids,
                         favorites_context=favorites_context,
+                        holiday_mode=holiday,
                     )
                 if cand.source:
                     (work_dir / f"cand_{idx:02d}.logo").write_text(

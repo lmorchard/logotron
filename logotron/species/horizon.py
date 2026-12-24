@@ -10,8 +10,7 @@ PROCS: dict[str, str] = {
     "wave.band": textwrap.dedent(
         """\
         to wave.band :y0 :amp :freq :phase :steps :ps :col
-          setpencolor :col
-          setpensize :ps
+          setpencolor :col setpensize :ps
           localmake "dx (680 / :steps)
           repeat (:steps + 1) [
             localmake "i (repcount - 1)
@@ -81,9 +80,8 @@ class HorizonSpecies(SpeciesHandler):
                 f"""\
                 repeat {num_waves} [
                   localmake "w (repcount - 1)
-                  localmake "m modulo :w 2
                   localmake "ps 1
-                  if :m = 0 [localmake "ps 2]
+                  if (modulo :w 2) = 0 [localmake "ps 2]
                   localmake "c item (1 + modulo :w 4) [{pal_words}]
                   wave.band (-190 + :w * 38) {amp} {freq} (:w * {phase_step}) 48 :ps :c
                 ]"""

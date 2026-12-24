@@ -1,18 +1,21 @@
 import random
 
 from logotron.species import (
+    ALL_SPECIES_NAMES,
     SPECIES_NAMES,
     SpeciesGenome,
+    active_species_names,
     compile_genome,
     crossover_genomes,
     mutate_genome,
     random_genome,
+    seasonal_species_names,
 )
 
 
 def test_all_species_compile_compact_and_roundtrip():
     rng = random.Random(12345)
-    for sp in SPECIES_NAMES:
+    for sp in ALL_SPECIES_NAMES:
         g = random_genome(species=sp, rng=rng)
         restored = SpeciesGenome.from_json(g.to_json())
         assert restored.species == g.species
@@ -36,7 +39,7 @@ def test_lattice_subtypes_and_crossover_and_mutation():
     assert child.parents == ["seed_pool:1", "seed_pool:2"]
     assert "center." in compile_genome(child) or "field.moire" in compile_genome(child)
 
-    for sp in SPECIES_NAMES:
+    for sp in ALL_SPECIES_NAMES:
         parent = random_genome(species=sp, rng=rng)
         mutant = mutate_genome(parent, parent_ref="seed_pool:9", rng=rng)
         assert mutant.species == parent.species
@@ -58,7 +61,11 @@ def test_species_procs_and_deps_loaded():
 def test_species_registry_handlers():
     from logotron.species import SPECIES_REGISTRY, SpeciesHandler
 
-    assert tuple(SPECIES_REGISTRY) == SPECIES_NAMES
+    assert tuple(SPECIES_REGISTRY) == ALL_SPECIES_NAMES
+    assert "evergreen" not in SPECIES_NAMES
+    assert "garland" not in SPECIES_NAMES
+    assert set(seasonal_species_names("christmas")) == {"evergreen", "garland"}
+    assert set(active_species_names("christmas")) == set(ALL_SPECIES_NAMES)
     for name, handler in SPECIES_REGISTRY.items():
         assert isinstance(handler, SpeciesHandler)
         assert handler.name == name

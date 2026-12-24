@@ -1,0 +1,37 @@
+; Evergreen Christmas Tree with Ornaments and Star
+setbg "#121926"
+to _star :cx :cy :r :col
+  setpencolor :col setpensize 2
+  pu setxy :cx (:cy + :r) seth 162 pd
+  repeat 5 [fd (:r * 1.9) rt 144]
+end
+to _b :y :w :h :col
+  setpencolor :col setpensize 2
+  pu setxy 0 (:y + :h) pd
+  filled :col [setxy :w :y setxy (0 - :w) :y setxy 0 (:y + :h)]
+end
+to _o :x :y :r :col
+  pu setxy :x :y seth 0 setpencolor :col setpensize 1 pd
+  filled :col [arc 360 :r]
+end
+setpencolor "saddlebrown setpensize 2 pu setxy -24 -215 pd
+filled "saddlebrown [setxy 24 -215 setxy 24 -155 setxy -24 -155 setxy -24 -215]
+_b -155 155 125 "forestgreen
+_b -80 128 115 "seagreen
+_b -10 100 105 "forestgreen
+_b 55 72 95 "mediumseagreen
+_b 115 44 75 "springgreen
+setpencolor "gold setpensize 2
+pu setxy -120 -130 pd setxy 0 -105 setxy 120 -130
+pu setxy -92 -55 pd setxy 0 -32 setxy 92 -55
+pu setxy -64 15 pd setxy 0 36 setxy 64 15
+_o -78 -118 9 "crimson
+_o 48 -132 9 "gold
+_o -36 -52 8 "cyan
+_o 54 -62 8 "crimson
+_o -22 22 8 "gold
+_o 26 78 7 "hotpink
+_o -18 112 6 "cyan
+_star 0 212 24 "gold
+repeat 18 [_o ((random 600) - 300) ((random 420) - 210) 2 "whitesmoke]
+ht

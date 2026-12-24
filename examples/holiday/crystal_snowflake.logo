@@ -1,0 +1,26 @@
+; Six-Fold Crystal Snowflake
+setbg "#121926"
+
+to _arm :len :depth
+  if :depth <= 0 [stop]
+  fd :len
+  lt 60 _arm (:len * 0.45) (:depth - 1) rt 60
+  rt 60 _arm (:len * 0.45) (:depth - 1) lt 60
+  fd (:len * 0.55)
+  lt 60 _arm (:len * 0.3) (:depth - 1) rt 60
+  rt 60 _arm (:len * 0.3) (:depth - 1) lt 60
+  bk (:len * 1.55)
+end
+
+pu setpos [0 0] pd
+repeat 6 [
+  setpencolor pick [cyan skyblue aquamarine whitesmoke]
+  setpensize 2
+  seth (repcount * 60)
+  _arm 105 3
+]
+
+setpencolor "gold setpensize 1
+pu setpos [0 0] seth 0 pd
+arc 360 22
+ht

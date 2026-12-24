@@ -1,0 +1,35 @@
+; Hanging Holiday Glass Ornaments
+setbg "#18181f"
+
+to _bauble :cx :cy :r :c1 :c2 :petals
+  ; Hanging cord
+  setpencolor "gold setpensize 2
+  pu setpos (list :cx 235) pd setpos (list :cx (:cy + :r + 12))
+  ; Cap
+  filled "gold [
+    setpos (list (:cx - 12) (:cy + :r + 12))
+    setpos (list (:cx - 12) (:cy + :r))
+    setpos (list (:cx + 12) (:cy + :r))
+    setpos (list (:cx + 12) (:cy + :r + 12))
+  ]
+  ; Outer sphere
+  pu setpos (list :cx :cy) seth 0 pd
+  setpencolor :c1 setpensize 3
+  arc 360 :r
+  setpensize 1
+  arc 360 (:r - 8)
+  ; Inner star rosette
+  setpencolor :c2 setpensize 2
+  localmake "step (:r * 0.88)
+  repeat :petals [
+    pu setpos (list :cx :cy) seth (repcount * 360 / :petals) pd
+    fd :step
+  ]
+  pu setpos (list :cx :cy) seth 0 pd
+  filled :c1 [arc 360 (:r * 0.22)]
+end
+
+_bauble -175 -15 74 "crimson "gold 12
+_bauble 0 42 86 "springgreen "crimson 16
+_bauble 175 -25 70 "deepskyblue "whitesmoke 10
+ht

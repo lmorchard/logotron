@@ -1,0 +1,44 @@
+; Holiday Wreath with Holly Berries (adapted from Terrapin Turtle Tuesday)
+setbg "#161822"
+
+to _wreath.berry :x :y :r :col
+  pu setpos (list :x :y) seth 0 pd
+  setpencolor :col
+  filled :col [arc 360 :r]
+end
+
+to _wreath.bow :cx :cy
+  setpencolor "crimson setpensize 3
+  pu setpos (list :cx :cy) pd
+  filled "crimson [
+    setpos (list (:cx - 48) (:cy + 26))
+    setpos (list (:cx - 56) (:cy - 14))
+    setpos (list :cx :cy)
+    setpos (list (:cx + 48) (:cy + 26))
+    setpos (list (:cx + 56) (:cy - 14))
+    setpos (list :cx :cy)
+  ]
+  setpensize 4
+  pu setpos (list :cx :cy) pd setpos (list (:cx - 32) (:cy - 68))
+  pu setpos (list :cx :cy) pd setpos (list (:cx + 32) (:cy - 68))
+  _wreath.berry :cx :cy 10 "gold
+end
+
+pu setpos [0 0] seth 0 pd
+setpensize 2
+repeat 72 [
+  setpencolor pick [forestgreen limegreen springgreen seagreen]
+  pu setpos [0 15] seth (repcount * 5) fd 125 pd
+  repeat 4 [fd 42 rt 90]
+  rt 25
+]
+
+pu setpos [0 15] seth 0 setpensize 2 setpencolor "gold pd
+arc 360 112
+
+repeat 12 [
+  localmake "a (repcount * 30)
+  _wreath.berry (138 * sin :a) (15 + 138 * cos :a) 7 "crimson
+]
+_wreath.bow 0 -132
+ht

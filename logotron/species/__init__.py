@@ -43,14 +43,36 @@ def _collect_all_procs(handlers: dict[str, SpeciesHandler]) -> dict[str, str]:
 
 
 SPECIES_REGISTRY: dict[str, SpeciesHandler] = _discover_handlers()
-SPECIES_NAMES: tuple[str, ...] = tuple(SPECIES_REGISTRY)
+ALL_SPECIES_NAMES: tuple[str, ...] = tuple(SPECIES_REGISTRY)
+SPECIES_NAMES: tuple[str, ...] = tuple(
+    name for name, handler in SPECIES_REGISTRY.items() if not handler.seasonal
+)
 LOGO_PROCS: dict[str, str] = _collect_all_procs(SPECIES_REGISTRY)
 PROC_DEPS: dict[str, tuple[str, ...]] = infer_proc_deps(LOGO_PROCS)
 
 
-def random_genome(species: str | None = None, rng: random.Random | None = None) -> SpeciesGenome:
+def seasonal_species_names(holiday_mode: str = "") -> tuple[str, ...]:
+    mode = holiday_mode.strip().lower()
+    if not mode:
+        return ()
+    return tuple(
+        name for name, handler in SPECIES_REGISTRY.items() if handler.seasonal == mode
+    )
+
+
+def active_species_names(holiday_mode: str = "") -> tuple[str, ...]:
+    return SPECIES_NAMES + seasonal_species_names(holiday_mode)
+
+
+def random_genome(
+    species: str | None = None,
+    rng: random.Random | None = None,
+    *,
+    holiday_mode: str = "",
+) -> SpeciesGenome:
     rng = rng or random.Random()
-    chosen = species if species in SPECIES_REGISTRY else rng.choice(SPECIES_NAMES)
+    pool = active_species_names(holiday_mode) or ALL_SPECIES_NAMES
+    chosen = species if species in SPECIES_REGISTRY else rng.choice(pool)
     pal_idx = rng.randrange(len(CURATED_PALETTES))
     _, _, colors = CURATED_PALETTES[pal_idx]
     return SPECIES_REGISTRY[chosen].random(pal_idx, colors, rng)
@@ -113,6 +135,7 @@ def compile_genome(genome: SpeciesGenome) -> str:
 
 
 __all__ = [
+    "ALL_SPECIES_NAMES",
     "CURATED_PALETTES",
     "LOGO_PROCS",
     "PROC_DEPS",
@@ -120,8 +143,10 @@ __all__ = [
     "SPECIES_REGISTRY",
     "SpeciesGenome",
     "SpeciesHandler",
+    "active_species_names",
     "compile_genome",
     "crossover_genomes",
     "mutate_genome",
     "random_genome",
+    "seasonal_species_names",
 ]

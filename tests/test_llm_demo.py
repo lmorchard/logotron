@@ -481,3 +481,70 @@ def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path, monkey
     artifact2 = gen.generate_and_render(tmp_path / "hybrid2.mp4", riff=False)
     assert any(c["mode"] in {"genome_mutant", "genome_crossover"} for c in artifact2.candidates_summary)
     db.close()
+
+
+def test_holiday_mode_examples_and_seasonal_candidates(tmp_path):
+    from datetime import date
+
+    from logotron.llm_demo import load_holiday_example_seeds, resolve_holiday_mode
+
+    assert resolve_holiday_mode("") == ""
+    assert resolve_holiday_mode("christmas") == "christmas"
+    assert resolve_holiday_mode("auto", date(2026, 12, 24)) == "christmas"
+    assert resolve_holiday_mode("auto", date(2026, 7, 1)) == ""
+
+    holiday_examples = load_holiday_example_seeds()
+    assert len(holiday_examples) >= 6
+
+    cfg = Config(
+        db_path=":memory:",
+        llm_base_url="http://localhost:11434/v1",
+        llm_model="text-model",
+        vision_model="vision-model",
+        demo_candidates=8,
+        demo_genome_candidates=4,
+        demo_example_candidates=1,
+        holiday_mode="christmas",
+        demo_min_judge_score=6,
+    )
+
+    class OkRunner:
+        def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"ok")
+            return RenderResult(
+                ok=True,
+                video_path=out,
+                blank=False,
+                seed=seed or 42,
+                frames=60,
+                duration_seconds=2.0,
+                turtle_ops=120,
+                metrics={
+                    "non_bg_ratio": 0.11,
+                    "bbox_width_ratio": 0.65,
+                    "bbox_height_ratio": 0.65,
+                    "unique_colors": 5,
+                    "bg_luminance": 0.09,
+                },
+            )
+
+    def fake_chat(messages, *, model=None, temperature=0.9):
+        if model == "vision-model":
+            return (
+                '{"scores": [{"candidate": 1, "score": 8, "reason": "Festive"}], '
+                '"winner": 1, "runners_up": [], '
+                '"title": "Evergreen Pines", "commentary": "Crisp holiday tree."}'
+            )
+        return '{"code": "repeat 6 [fd 80 rt 60]"}'
+
+    db = Storage(":memory:")
+    gen = LlmDemoGenerator(cfg, OkRunner(), db)
+    gen._chat_completion = fake_chat  # type: ignore[method-assign]
+
+    artifact = gen.generate_and_render(tmp_path / "holiday.mp4", riff=False)
+    modes = [c["mode"] for c in artifact.candidates_summary]
+    assert "example_direct" in modes
+    assert any(c["species"] in {"evergreen", "garland"} for c in artifact.candidates_summary)
+    db.close()

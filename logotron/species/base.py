@@ -100,6 +100,7 @@ class SpeciesGenome:
 
 class SpeciesHandler:
     name: ClassVar[str] = ""
+    seasonal: ClassVar[str] = ""
     procs: ClassVar[dict[str, str]] = {}
 
     def random(self, pal_idx: int, colors: list[str], rng: random.Random) -> SpeciesGenome:

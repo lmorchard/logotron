@@ -1,0 +1,37 @@
+; Peppermint & North Starburst
+setbg "#161822"
+
+to _ray :len :w :col
+  setpencolor :col setpensize 1
+  filled :col [
+    fd :len
+    setpos [0 0]
+  ]
+end
+
+; Outer candy-cane peppermint ring
+repeat 24 [
+  localmake "a ((repcount - 1) * 15)
+  localmake "col ifelse (modulo repcount 2) = 0 ["crimson] ["whitesmoke]
+  setpencolor :col setpensize 4
+  pu setpos (list (175 * sin :a) (175 * cos :a)) seth :a pd
+  fd 28
+]
+
+; Inner evergreen halo
+setpencolor "springgreen setpensize 2
+pu setpos [0 0] seth 0 pd arc 360 156
+
+; 16-ray golden North Star
+repeat 16 [
+  localmake "len ifelse (modulo repcount 2) = 0 [142] [76]
+  localmake "col ifelse (modulo repcount 2) = 0 ["gold] ["aquamarine]
+  setpencolor :col setpensize 2
+  pu setpos [0 0] seth ((repcount - 1) * 22.5) pd
+  fd :len
+]
+
+setpencolor "crimson setpensize 2
+pu setpos [0 0] seth 0 pd
+filled "gold [arc 360 16]
+ht
