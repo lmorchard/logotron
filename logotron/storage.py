@@ -472,6 +472,19 @@ class Storage:
             ).fetchall()
         return [str(r["title"]) for r in rows]
 
+    def recent_post_seed_families(self, limit: int = 10) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT seed_family FROM bot_posts
+                WHERE length(trim(seed_family)) > 0
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [str(r["seed_family"]) for r in rows]
+
     def last_submission_at(self) -> datetime | None:
         with self._lock:
             row = self._conn.execute(

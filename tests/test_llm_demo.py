@@ -486,12 +486,18 @@ def test_hybrid_genome_plus_llm_tournament_saves_winning_genome(tmp_path, monkey
 def test_holiday_mode_examples_and_seasonal_candidates(tmp_path):
     from datetime import date
 
-    from logotron.llm_demo import load_holiday_example_seeds, resolve_holiday_mode
+    from logotron.llm_demo import (
+        load_holiday_example_seeds,
+        load_judge_prompt,
+        resolve_examples_dir,
+        resolve_holiday_mode,
+    )
 
     assert resolve_holiday_mode("") == ""
     assert resolve_holiday_mode("christmas") == "christmas"
     assert resolve_holiday_mode("auto", date(2026, 12, 24)) == "christmas"
     assert resolve_holiday_mode("auto", date(2026, 7, 1)) == ""
+    assert resolve_examples_dir().is_dir()
 
     holiday_examples = load_holiday_example_seeds()
     assert len(holiday_examples) >= 6
@@ -507,6 +513,8 @@ def test_holiday_mode_examples_and_seasonal_candidates(tmp_path):
         holiday_mode="christmas",
         demo_min_judge_score=6,
     )
+    assert "Seasonal special" in load_judge_prompt(cfg, holiday_mode="christmas")
+    assert "Seasonal special" not in load_judge_prompt(cfg, holiday_mode="")
 
     class OkRunner:
         def render(self, source, output_path, *, work_dir=None, seed=None, hide_turtle=False):

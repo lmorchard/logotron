@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import random
 import re
 import shutil
@@ -184,6 +185,22 @@ EXCLUDED_EXAMPLE_STEMS = {"avatar", "banner", "flag", "randomwalk", "wandermess"
 WINTER_EXAMPLE_STEMS = {"snowflake", "tree"}
 
 
+def resolve_examples_dir(examples_dir: Path | None = None) -> Path:
+    if examples_dir is not None:
+        return examples_dir
+    env_dir = os.environ.get("LOGOTRON_EXAMPLES_DIR", "").strip()
+    candidates = [
+        *( [Path(env_dir)] if env_dir else [] ),
+        DEFAULT_EXAMPLES_DIR,
+        Path.cwd() / "examples",
+        Path("/app/examples"),
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return DEFAULT_EXAMPLES_DIR
+
+
 def _read_example_dir(directory: Path, *, exclude_stems: set[str] | None = None) -> list[tuple[str, str]]:
     if not directory.is_dir():
         return []
@@ -204,7 +221,7 @@ def _read_example_dir(directory: Path, *, exclude_stems: set[str] | None = None)
 
 
 def load_example_seeds(examples_dir: Path | None = None) -> list[tuple[str, str]]:
-    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+    directory = resolve_examples_dir(examples_dir)
     return _read_example_dir(directory, exclude_stems=EXCLUDED_EXAMPLE_STEMS)
 
 
@@ -216,7 +233,7 @@ def load_holiday_example_seeds(
     mode = resolve_holiday_mode(holiday_mode)
     if not mode:
         return []
-    directory = examples_dir or DEFAULT_EXAMPLES_DIR
+    directory = resolve_examples_dir(examples_dir)
     seeds = _read_example_dir(directory / "holiday")
     for path in sorted(directory.glob("*.logo")):
         if path.stem in WINTER_EXAMPLE_STEMS:
@@ -232,14 +249,26 @@ def load_holiday_example_seeds(
     return seeds
 
 
-def load_judge_prompt(config: Config, override_path: Path | None = None) -> str:
+def load_judge_prompt(
+    config: Config,
+    override_path: Path | None = None,
+    *,
+    holiday_mode: str = "",
+) -> str:
     if override_path is not None:
-        return override_path.read_text(encoding="utf-8").strip()
-    if config.judge_prompt_file:
-        p = Path(config.judge_prompt_file)
-        if p.is_file():
-            return p.read_text(encoding="utf-8").strip()
-    return DEFAULT_JUDGE_PROMPT
+        base = override_path.read_text(encoding="utf-8").strip()
+    elif config.judge_prompt_file and Path(config.judge_prompt_file).is_file():
+        base = Path(config.judge_prompt_file).read_text(encoding="utf-8").strip()
+    else:
+        base = DEFAULT_JUDGE_PROMPT
+    if resolve_holiday_mode(holiday_mode):
+        base = (
+            f"{base}\n\n"
+            "Seasonal special (Christmas / Winter mode active): Favor sketches that clearly evoke "
+            "winter or holiday imagery (evergreen trees, wreaths, snowflakes, ornaments, stars, "
+            "festive patterns) over generic non-seasonal geometry when both are well-crafted."
+        )
+    return base
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
@@ -840,7 +869,7 @@ class LlmDemoGenerator:
         mode = "genome_fresh"
         holiday = resolve_holiday_mode(holiday_mode)
         seasonal_pool = seasonal_species_names(holiday) if holiday else ()
-        prefer_seasonal = bool(seasonal_pool and random.random() < 0.75)
+        prefer_seasonal = bool(seasonal_pool and random.random() < 0.90)
 
         if self.storage is not None and not prefer_seasonal:
             seed_a = self.storage.pick_genome_seed(exclude_ids=used_genome_ids)
@@ -915,6 +944,7 @@ class LlmDemoGenerator:
         *,
         used_examples: set[str],
         recent_titles: list[str],
+        recent_seed_families: list[str] | None = None,
         holiday_mode: str = "",
     ) -> CandidateResult | None:
         holiday = resolve_holiday_mode(holiday_mode)
@@ -928,7 +958,17 @@ class LlmDemoGenerator:
             return None
 
         recent_lower = {t.lower() for t in recent_titles}
-        fresh = [ex for ex in candidates if ex[0] not in used_examples and ex[0].lower() not in recent_lower]
+        recent_families = {f.lower() for f in (recent_seed_families or [])}
+        def _slug(title: str) -> str:
+            return f"example:{re.sub(r'[^a-z0-9]+', '_', title.lower()).strip('_') or 'example'}"
+
+        fresh = [
+            ex
+            for ex in candidates
+            if ex[0] not in used_examples
+            and ex[0].lower() not in recent_lower
+            and _slug(ex[0]) not in recent_families
+        ]
         if not fresh:
             fresh = [ex for ex in candidates if ex[0] not in used_examples]
         ex_title, ex_source = random.choice(fresh or candidates)
@@ -943,7 +983,6 @@ class LlmDemoGenerator:
         self.logger.info("Candidate %d (example_direct: %s) zero-LLM render", idx, ex_title)
         res = self.runner.render(source, png_path, hide_turtle=True)
         passed, gate_reason = evaluate_pixel_gate(res, self.config)
-        slug = re.sub(r"[^a-z0-9]+", "_", ex_title.lower()).strip("_") or "example"
         return CandidateResult(
             index=idx,
             mode="example_direct",
@@ -953,7 +992,7 @@ class LlmDemoGenerator:
             passed_gate=passed,
             gate_reason=gate_reason,
             png_path=png_path if res.ok else None,
-            seed_family=f"example:{slug}",
+            seed_family=_slug(ex_title),
             parent_ids=[f"example:{ex_title}"],
         )
 
@@ -984,6 +1023,7 @@ class LlmDemoGenerator:
         num_species_slots = num_genome - num_examples
 
         recent = self.storage.recent_post_titles(8) if self.storage else []
+        recent_families = self.storage.recent_post_seed_families(8) if self.storage else []
         favorites_context = self._format_favorites_context()
         used_themes: set[str] = set()
         used_examples: set[str] = set()
@@ -1013,6 +1053,7 @@ class LlmDemoGenerator:
                         png_path,
                         used_examples=used_examples,
                         recent_titles=recent,
+                        recent_seed_families=recent_families,
                         holiday_mode=holiday,
                     )
                     if ex_cand is not None:
@@ -1059,7 +1100,11 @@ class LlmDemoGenerator:
             commentary = ""
 
             if self.config.vision_model:
-                rubric = load_judge_prompt(self.config, override_path=judge_prompt_path)
+                rubric = load_judge_prompt(
+                    self.config,
+                    override_path=judge_prompt_path,
+                    holiday_mode=holiday,
+                )
                 if recent:
                     rubric = f"{rubric}\n\nAvoid repeating recent titles: {', '.join(recent)}."
                 judge_items = [
